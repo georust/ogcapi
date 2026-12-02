@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use anyhow::Result;
 use ogcapi_types::processes::{
-    Execute, ExecuteResult, ExecuteResults, Format, InlineOrRefData, InputValueNoObject,
+    Execute, ExecuteResult, ExecuteResults, Format, IndexMap, InlineOrRefData, InputValueNoObject,
     JobControlOptions, Output, Process, ProcessSummary, TransmissionMode,
     description::{DescriptionType, InputDescription, OutputDescription},
 };
@@ -21,6 +21,24 @@ pub struct Echo;
 
 #[derive(Deserialize, Serialize, Debug, JsonSchema)]
 pub struct StringInput(String);
+
+/// Bounds and default of `doubleInput` and `doubleOutput`, as in the echo process of
+/// [OGC 18-062r2](https://docs.ogc.org/is/18-062r2/18-062r2.html#_443805da-dfcc-84bd-1820-4a41a69f629a):
+/// greater than 0 and at most 10, 5 by default.
+const DOUBLE_MIN_EXCLUSIVE: f64 = 0.0;
+const DOUBLE_MAX: f64 = 10.0;
+const DOUBLE_DEFAULT: f64 = 5.0;
+
+fn double_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "number",
+        "format": "double",
+        "minimum": DOUBLE_MIN_EXCLUSIVE,
+        "maximum": DOUBLE_MAX,
+        "default": DOUBLE_DEFAULT,
+        "exclusiveMinimum": true
+    })
+}
 
 #[derive(Debug)]
 pub struct EchoParams {
@@ -234,17 +252,20 @@ impl Processor for Echo {
                 ],
                 links: vec![],
             },
-            inputs: HashMap::from([
+            inputs: IndexMap::from([
                 (
                     "stringInput".to_string(),
                     InputDescription {
                         description_type: DescriptionType {
                             title: Some("String Literal Input Example".to_string()),
                             description: Some(
-                                "This is an example of a STRING literal input.".to_string(),
+                                "This is an example of a STRING literal input. \
+                                 Required if `stringOutput` is requested."
+                                    .to_string(),
                             ),
                             ..Default::default()
                         },
+                        min_occurs: Some(0),
                         schema: generator.root_schema_for::<StringInput>().to_value(),
                         ..Default::default()
                     },
@@ -253,13 +274,16 @@ impl Processor for Echo {
                     "doubleInput".to_string(),
                     InputDescription {
                         description_type: DescriptionType {
-                            title: Some("Double Literal Input Example".to_string()),
+                            title: Some("Bounded Double Literal Input Example".to_string()),
                             description: Some(
-                                "This is an example of a DOUBLE literal input.".to_string(),
+                                "This is an example of a DOUBLE literal input that is bounded \
+                                 between a value greater than 0 and 10. The default value is 5."
+                                    .to_string(),
                             ),
                             ..Default::default()
                         },
-                        schema: generator.root_schema_for::<f64>().to_value(),
+                        min_occurs: Some(0),
+                        schema: double_schema(),
                         ..Default::default()
                     },
                 ),
@@ -273,12 +297,13 @@ impl Processor for Echo {
                             ),
                             ..Default::default()
                         },
+                        min_occurs: Some(0),
                         schema: generator.root_schema_for::<u64>().to_value(),
                         ..Default::default()
                     },
                 ),
             ]),
-            outputs: HashMap::from([
+            outputs: IndexMap::from([
                 (
                     "stringOutput".to_string(),
                     OutputDescription {
@@ -290,7 +315,7 @@ impl Processor for Echo {
                     "doubleOutput".to_string(),
                     OutputDescription {
                         description_type: DescriptionType::default(),
-                        schema: generator.root_schema_for::<f64>().to_value(),
+                        schema: double_schema(),
                     },
                 ),
             ]),
@@ -299,9 +324,26 @@ impl Processor for Echo {
 
     #[instrument(level = "debug", skip(self), err)]
     async fn parse(&self, execute: Execute) -> Result<Self::Input> {
+        let inputs: EchoInputs = serde_json::from_value(serde_json::to_value(&execute.inputs)?)?;
+        let requested_outputs = EchoRequestedOutputs::try_from(&execute)?;
+
+        // Every requested output must be part of the response
+        // (`/req/core/process-execute-sync-raw-value-multi`, D).
+        if requested_outputs.string_output && inputs.string_input.is_none() {
+            anyhow::bail!("Requested output 'stringOutput' requires the input 'stringInput'");
+        }
+
+        if let Some(double_input) = inputs.double_input
+            && !(double_input > DOUBLE_MIN_EXCLUSIVE && double_input <= DOUBLE_MAX)
+        {
+            anyhow::bail!(
+                "Input 'doubleInput' must be greater than {DOUBLE_MIN_EXCLUSIVE} and at most {DOUBLE_MAX}"
+            );
+        }
+
         Ok(EchoParams {
-            inputs: serde_json::from_value(serde_json::to_value(&execute.inputs)?)?,
-            requested_outputs: EchoRequestedOutputs::try_from(&execute)?,
+            inputs,
+            requested_outputs,
         })
     }
 
@@ -319,9 +361,9 @@ impl Processor for Echo {
             string_output: inputs
                 .string_input
                 .filter(|_| requested_outputs.string_output),
-            double_output: inputs
-                .double_input
-                .filter(|_| requested_outputs.double_output),
+            double_output: requested_outputs
+                .double_output
+                .then(|| inputs.double_input.unwrap_or(DOUBLE_DEFAULT)),
         })
     }
 }
@@ -383,7 +425,7 @@ mod tests {
                 (
                     "doubleInput".to_string(),
                     Input::InlineOrRefData(InlineOrRefData::InputValueNoObject(
-                        InputValueNoObject::Number(42.0),
+                        InputValueNoObject::Number(7.5),
                     )),
                 ),
             ]),
@@ -419,7 +461,81 @@ mod tests {
         );
         assert_eq!(
             results["doubleOutput"].data,
-            InlineOrRefData::InputValueNoObject(InputValueNoObject::Number(42.0))
+            InlineOrRefData::InputValueNoObject(InputValueNoObject::Number(7.5))
         );
+    }
+
+    fn execute_with(inputs: Vec<(&str, InputValueNoObject)>, outputs: &[&str]) -> Execute {
+        Execute {
+            inputs: inputs
+                .into_iter()
+                .map(|(id, value)| {
+                    (
+                        id.to_string(),
+                        Input::InlineOrRefData(InlineOrRefData::InputValueNoObject(value)),
+                    )
+                })
+                .collect(),
+            outputs: outputs
+                .iter()
+                .map(|id| {
+                    (
+                        (*id).to_string(),
+                        Output {
+                            format: None,
+                            transmission_mode: TransmissionMode::Value,
+                        },
+                    )
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn test_double_output_defaults_without_double_input() {
+        let echo = Echo;
+
+        // no outputs specified: all outputs are requested
+        let execute = execute_with(
+            vec![("stringInput", InputValueNoObject::String("testtest".into()))],
+            &[],
+        );
+
+        let output = echo
+            .execute(echo.parse(execute).await.unwrap())
+            .await
+            .unwrap();
+        let results: ExecuteResults = output.try_into().unwrap();
+
+        assert_eq!(results.len(), 2);
+        assert_eq!(
+            results["doubleOutput"].data,
+            InlineOrRefData::InputValueNoObject(InputValueNoObject::Number(DOUBLE_DEFAULT))
+        );
+    }
+
+    #[tokio::test]
+    async fn test_rejects_string_output_without_string_input() {
+        let echo = Echo;
+        let execute = execute_with(vec![], &["stringOutput"]);
+        assert!(echo.parse(execute).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_rejects_double_input_out_of_bounds() {
+        let echo = Echo;
+        for value in [0.0, -1.0, 10.5] {
+            let execute = execute_with(
+                vec![("doubleInput", InputValueNoObject::Number(value))],
+                &["doubleOutput"],
+            );
+            assert!(echo.parse(execute).await.is_err(), "{value}");
+        }
+        let execute = execute_with(
+            vec![("doubleInput", InputValueNoObject::Number(10.0))],
+            &["doubleOutput"],
+        );
+        assert!(echo.parse(execute).await.is_ok());
     }
 }

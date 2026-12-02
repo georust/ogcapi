@@ -19,8 +19,8 @@ use ogcapi_drivers::{CollectionTransactions, postgres::Db};
 use ogcapi_types::{
     common::{Bbox, Collection, Crs, Extent, SpatialExtent},
     processes::{
-        Execute, ExecuteResult, ExecuteResults, Format, InlineOrRefData, Input, InputValueNoObject,
-        JobControlOptions, Output, Process, ProcessSummary, TransmissionMode,
+        Execute, ExecuteResult, ExecuteResults, Format, IndexMap, InlineOrRefData, Input,
+        InputValueNoObject, JobControlOptions, Output, Process, ProcessSummary, TransmissionMode,
         description::{DescriptionType, InputDescription, OutputDescription},
     },
 };
@@ -151,7 +151,7 @@ impl Processor for GdalLoader {
                 output_transmission: vec![TransmissionMode::Value],
                 links: Vec::new(),
             },
-            inputs: HashMap::from([
+            inputs: IndexMap::from([
                 ("input".to_string(), input("Input file or URL", text())),
                 ("collection".to_string(), input("Collection id", text())),
                 ("filter".to_string(), input("Layer name", text())),
@@ -164,7 +164,7 @@ impl Processor for GdalLoader {
                     input("PostgreSQL database URL", text()),
                 ),
             ]),
-            outputs: HashMap::from([(
+            outputs: IndexMap::from([(
                 "collection".to_string(),
                 OutputDescription {
                     description_type: DescriptionType::default(),

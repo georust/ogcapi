@@ -5,8 +5,8 @@ use schemars::{JsonSchema, schema_for};
 use serde::Deserialize;
 
 use ogcapi_types::processes::{
-    Execute, ExecuteResult, ExecuteResults, Format, InlineOrRefData, Input, InputValueNoObject,
-    JobControlOptions, Output, Process, ProcessSummary, TransmissionMode,
+    Execute, ExecuteResult, ExecuteResults, Format, IndexMap, InlineOrRefData, Input,
+    InputValueNoObject, JobControlOptions, Output, Process, ProcessSummary, TransmissionMode,
     description::{DescriptionType, InputDescription, OutputDescription},
 };
 
@@ -125,7 +125,7 @@ impl Processor for Greeter {
                 output_transmission: vec![TransmissionMode::Value, TransmissionMode::Reference],
                 links: Vec::new(),
             },
-            inputs: HashMap::from([(
+            inputs: IndexMap::from([(
                 "name".to_string(),
                 InputDescription {
                     description_type: DescriptionType::default(),
@@ -133,7 +133,7 @@ impl Processor for Greeter {
                     ..Default::default()
                 },
             )]),
-            outputs: HashMap::from([(
+            outputs: IndexMap::from([(
                 "greeting".to_string(),
                 OutputDescription {
                     description_type: DescriptionType::default(),
