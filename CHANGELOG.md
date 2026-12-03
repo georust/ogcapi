@@ -52,6 +52,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed serialization of `TileMatrixSetId` in OGC API - Tiles.
 - `TileMatrixSet.uri` is omitted when unset instead of serialized as `null`, which the TMS schema rejects. Regression from #26.
 - `VariableMatrixWidth` fields are renamed to `coalesce` and `max_tile_row`, matching the TMS spec, so registry definitions such as `GNOSISGlobalGrid` parse.
+- The echo process follows the definition in OGC 18-062r2: `doubleInput` and `doubleOutput` are bounded (greater than 0, at most 10) with a default of 5, and a requested output is no longer silently omitted: `stringOutput` without `stringInput` answers 400.
+- The inputs and outputs of a process description keep the order in which the process defines them.
 - `Collection.keywords` is now gated behind the standards that define it (new `records` feature flag, `stac`, `edr`), so builds without those standards no longer fail to deserialize collections whose `keywords` use a nonconforming extension shape. By [@georgeboot](https://github.com/georgeboot).
 
 ### Changed
@@ -67,6 +69,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Drop `osm` example.
 - Bump dependencies.
 - BREAKING: `utoipa` 6, `utoipa-axum` 0.3 and `utoipa-swagger-ui` 10; the `ToSchema` impls in `ogcapi-types` now target `utoipa` 6.
+- BREAKING: `Process.inputs` and `Process.outputs` are `IndexMap`s (re-exported as `ogcapi_types::processes::IndexMap`) instead of `HashMap`s.
 - Replace MinIO with RustFS for local S3 in `docker-compose.yml` and CI, as the MinIO images are no longer on Docker Hub.
 - Typed `z` edr query parameter.
 - BREAKING: `ogcapi-client`: `Client` is now async by default. The previous blocking `Client` is available as `BlockingClient` behind the `blocking` feature flag.

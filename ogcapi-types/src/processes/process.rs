@@ -3,8 +3,8 @@ use super::{
     description::{InputDescription, OutputDescription},
 };
 use crate::{common::Link, processes::description::DescriptionType};
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 
 /// Process summary
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -40,6 +40,8 @@ pub struct ProcessList {
     pub links: Vec<Link>,
 }
 
+// `inputs` and `outputs` keep their order, so that a process description lists them
+// in the order in which the process defines them.
 /// Full process description
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
@@ -47,7 +49,7 @@ pub struct Process {
     #[serde(flatten)]
     pub summary: ProcessSummary,
     #[cfg_attr(feature = "utoipa", schema(required = false))]
-    pub inputs: HashMap<String, InputDescription>,
+    pub inputs: IndexMap<String, InputDescription>,
     #[cfg_attr(feature = "utoipa", schema(required = false))]
-    pub outputs: HashMap<String, OutputDescription>,
+    pub outputs: IndexMap<String, OutputDescription>,
 }

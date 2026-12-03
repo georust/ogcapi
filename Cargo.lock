@@ -2692,6 +2692,7 @@ version = "0.3.0"
 dependencies = [
  "chrono",
  "geojson",
+ "indexmap 2.13.1",
  "jsonfg",
  "log",
  "serde",
