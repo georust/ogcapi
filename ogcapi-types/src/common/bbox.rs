@@ -94,6 +94,30 @@ impl Bbox {
         }
     }
 
+    /// Whether this box and `other` meet, on the axes both have. A box in
+    /// CRS84 whose west lies east of its east crosses the antimeridian.
+    #[must_use]
+    pub fn intersects(&self, other: &Bbox) -> bool {
+        let [aw, a_s, ae, an] = self.horizontal();
+        let [bw, b_s, be, bn] = other.horizontal();
+        let heights = if let (Bbox::Bbox3D(a), Bbox::Bbox3D(b)) = (self, other) {
+            a[2] <= b[5] && b[2] <= a[5]
+        } else {
+            true
+        };
+        let longitudes = |west: f64, east: f64| {
+            if west <= east {
+                [(west, east), (west, east)]
+            } else {
+                [(west, 180.0), (-180.0, east)]
+            }
+        };
+        let longitudes_meet = longitudes(aw, ae)
+            .iter()
+            .any(|a| longitudes(bw, be).iter().any(|b| a.0 <= b.1 && b.0 <= a.1));
+        heights && a_s <= bn && b_s <= an && longitudes_meet
+    }
+
     /// The box on its first two axes, `[west, south, east, north]`.
     fn horizontal(&self) -> [f64; 4] {
         match *self {
@@ -201,7 +225,7 @@ mod tests {
     }
 
     #[test]
-    fn a_union() {
+    fn a_union_and_an_intersection() {
         let a = Bbox::Bbox3D([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
         let b = Bbox::Bbox3D([2.0, 2.0, 2.0, 3.0, 3.0, 3.0]);
         assert_eq!(a.union(&b), Bbox::Bbox3D([0.0, 0.0, 0.0, 3.0, 3.0, 3.0]));
@@ -213,6 +237,16 @@ mod tests {
             pacific.union(&Bbox::Bbox2D([0.0, 0.0, 10.0, 1.0])),
             Bbox::Bbox2D([-180.0, -10.0, 180.0, 10.0])
         );
+
+        assert!(!a.intersects(&b));
+        assert!(a.intersects(&flat) && flat.intersects(&b));
+        // apart in height only
+        assert!(!a.intersects(&Bbox::Bbox3D([0.0, 0.0, 2.0, 1.0, 1.0, 3.0])));
+        // across the antimeridian
+        assert!(pacific.intersects(&Bbox::Bbox2D([175.0, 0.0, 176.0, 1.0])));
+        assert!(pacific.intersects(&Bbox::Bbox2D([-179.0, 0.0, -178.0, 1.0])));
+        assert!(!pacific.intersects(&Bbox::Bbox2D([0.0, 0.0, 1.0, 1.0])));
+        assert!(pacific.intersects(&Bbox::Bbox2D([160.0, 0.0, -175.0, 1.0])));
     }
 
     #[test]
