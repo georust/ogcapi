@@ -159,8 +159,9 @@ async fn read(
         collection.links.insert_or_update(&[tiles_link]);
     }
 
+    // a catalog kept among the collections has no items
     #[cfg(feature = "stac")]
-    if collection.r#type == "Collection" {
+    if collection.r#type.as_deref() != Some("Catalog") {
         let items_url = url_plus_segments(url.clone(), &["items"])?;
         let items_link = Link::new(items_url, ITEMS).mediatype(GEO_JSON);
         collection.links.insert_or_update(&[items_link]);

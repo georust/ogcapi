@@ -540,7 +540,10 @@ mod tests {
     fn version() {
         let endpoint = "https://data.geo.admin.ch/api/stac/v0.9/";
         let client = BlockingClient::new(endpoint).unwrap();
-        assert_eq!("0.9.0", client.root().unwrap().stac_version);
+        assert_eq!(
+            Some("0.9.0"),
+            client.root().unwrap().stac_version.as_deref()
+        );
     }
 
     #[test]

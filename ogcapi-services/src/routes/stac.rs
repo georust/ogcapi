@@ -11,7 +11,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use ogcapi_types::{
     common::{
         Bbox, Exception, Link, Linked,
-        link_rel::{COLLECTION, NEXT, PREV, ROOT, SELF},
+        link_rel::{COLLECTION, NEXT, PREV, ROOT, SEARCH, SELF},
         media_type::{GEO_JSON, JSON},
     },
     features::FeatureCollection,
@@ -21,7 +21,7 @@ use ogcapi_types::{
 use crate::{
     AppState, Error, Result,
     extractors::{Qs, RemoteUrl},
-    util::{neighbours, url_plus_segments},
+    util::{neighbours, url_plus_segments, write_lock},
 };
 
 /// Search STAC items with simple filtering.
@@ -202,6 +202,26 @@ pub(crate) async fn search(
     Ok((headers, Json(fc)))
 }
 
-pub(crate) fn router() -> OpenApiRouter<AppState> {
+const CONFORMANCE: [&str; 5] = [
+    "https://api.stacspec.org/v1.0.0-rc.1/core",
+    "https://api.stacspec.org/v1.0.0-rc.1/item-search",
+    "https://api.stacspec.org/v1.0.0-rc.1/collections",
+    "https://api.stacspec.org/v1.0.0-rc.1/ogcapi-features",
+    "https://api.stacspec.org/v1.0.0-rc.1/browseable",
+];
+
+/// The routes of the STAC API. Served, the landing page is its root catalog,
+/// links its search, and lists the classes the service conforms to.
+pub(crate) fn router(state: &AppState) -> OpenApiRouter<AppState> {
+    write_lock(&state.conformance).extend(&CONFORMANCE);
+    let mut root = write_lock(&state.root);
+    root.catalog();
+    root.links.push(
+        Link::new("search", SEARCH)
+            .title("URI for the STAC API - Item Search endpoint")
+            .mediatype(JSON),
+    );
+    drop(root);
+
     OpenApiRouter::new().routes(routes!(search_get, search_post))
 }

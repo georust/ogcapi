@@ -1,3 +1,11 @@
+/// The columns of a feature's members beside its id, geometry and properties.
+#[cfg(any(feature = "features", feature = "edr"))]
+macro_rules! members {
+    () => {
+        "items.collection, items.links"
+    };
+}
+
 #[cfg(feature = "common")]
 mod collection;
 #[cfg(feature = "edr")]
@@ -28,6 +36,40 @@ use ogcapi_types::common::Bbox;
 use ogcapi_types::common::Collection;
 #[cfg(feature = "features")]
 use ogcapi_types::common::{Datetime, IntervalDatetime};
+
+/// The columns of a feature's members.
+#[cfg(all(any(feature = "features", feature = "edr"), not(feature = "stac")))]
+const MEMBER_COLUMNS: &str = members!();
+
+/// The columns of a feature's members: with STAC, those of an item too,
+/// where its collection is a STAC collection: its assets, and its box where
+/// it has a geometry and none stored.
+#[cfg(all(any(feature = "features", feature = "edr"), feature = "stac"))]
+const MEMBER_COLUMNS: &str = concat!(
+    members!(),
+    ", meta.collection -> 'stac_version' AS stac_version, \
+    COALESCE(meta.collection -> 'stac_extensions', '[]'::jsonb) AS stac_extensions, \
+    CASE WHEN meta.collection -> 'stac_version' IS NOT NULL \
+        THEN items.assets END AS assets, \
+    COALESCE(items.bbox, CASE WHEN items.geom IS NOT NULL \
+        AND meta.collection -> 'stac_version' IS NOT NULL THEN array_to_json(ARRAY[ \
+        st_xmin(st_transform(items.geom, 4326)::box2d), \
+        st_ymin(st_transform(items.geom, 4326)::box2d), \
+        st_xmax(st_transform(items.geom, 4326)::box2d), \
+        st_ymax(st_transform(items.geom, 4326)::box2d) \
+    ])::jsonb END) AS bbox"
+);
+
+/// The columns of a feature of `items`, joined to its collection `meta`, as
+/// `row_to_json` makes a feature of them: its geometry in the system `$1`,
+/// its properties those of the expression `properties`.
+#[cfg(any(feature = "features", feature = "edr"))]
+fn feature_columns(properties: &str) -> String {
+    format!(
+        "items.id, ST_AsGeoJSON(ST_Transform(items.geom, $1))::jsonb AS geometry, \
+        ({properties}) AS properties, {MEMBER_COLUMNS}"
+    )
+}
 
 #[derive(Debug, Clone)]
 pub struct Db {

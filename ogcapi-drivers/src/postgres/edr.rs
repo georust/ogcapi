@@ -8,7 +8,7 @@ use ogcapi_types::{
 
 use crate::{CollectionTransactions, EdrQuerier, not_found};
 
-use super::{Db, envelopes, items_table};
+use super::{Db, envelopes, feature_columns, items_table};
 
 #[allow(clippy::too_many_lines, reason = "Complex query logic")]
 #[async_trait::async_trait]
@@ -161,28 +161,23 @@ impl EdrQuerier for Db {
             .as_deref()
             .map_or_default(|names| names.split(',').collect());
         let properties = if names.is_empty() {
-            "properties".to_string()
+            "items.properties".to_string()
         } else {
             let first = 2 + usize::from(wkt);
-            let selected = (first..first + names.len())
+            (first..first + names.len())
                 .map(|i| format!("jsonb_build_object(${i}, properties -> ${i})"))
                 .collect::<Vec<String>>()
-                .join(" || ");
-            format!("{selected} AS properties")
+                .join(" || ")
         };
 
         let sql = format!(
             r"
-            SELECT
-                id,
-                {properties},
-                ST_AsGeoJSON(ST_Transform(geom, $1))::jsonb as geometry,
-                links,
-                collection,
-                assets
-            FROM {table}
+            SELECT {}
+            FROM {table} items JOIN meta.collections meta
+                ON items.collection = meta.id
             WHERE {spatial_predicate}
-            "
+            ",
+            feature_columns(&properties)
         );
 
         let count_sql = format!("SELECT count(*) FROM ( {sql} ) t");

@@ -130,7 +130,7 @@ impl Service {
     #[must_use]
     pub fn stac_api(mut self) -> Self {
         if self.added_apis.insert(ApiType::Stac) {
-            self.router = self.router.merge(routes::stac::router());
+            self.router = self.router.merge(routes::stac::router(&self.state));
         }
         self
     }

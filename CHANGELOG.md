@@ -65,6 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - BREAKING: Remove `PartialOrd` from `IntervalDatetime`.
 - BREAKING: `FilterLang`'s values are `cql2-text` and `cql2-json`.
+- BREAKING: a Cargo feature of a standard adds its members, and the data decides what is STAC.
 - BREAKING: `Feature.geometry` is an `Option`.
 - BREAKING: `Service::try_new_from_env` and `Service::try_new` replace `new` and `new_with` and return a `Result`; `AppState::new` takes the `Drivers`, which `Drivers::try_new_from_env` and `Drivers::try_new_db` set up.
 - BREAKING: `Collection` and `StatusInfo` have no `Default`; use `Collection::new(id)` and `StatusInfo::new(job_id)` instead.

@@ -160,11 +160,10 @@ impl CollectionTransactions for Db {
     }
 
     async fn list_collections(&self, _query: &Query) -> anyhow::Result<Collections> {
-        let where_clause =
-            cfg!(feature = "stac").then_some(r"WHERE collection ->> 'type' = 'Collection'");
+        // every collection: a STAC catalog kept among them is none
         let collections: Option<Json<Vec<Collection>>> = sqlx::query_scalar(&format!(
-            "SELECT array_to_json(array_agg({COLLECTION})) FROM meta.collections {}",
-            where_clause.unwrap_or_default()
+            "SELECT array_to_json(array_agg({COLLECTION})) FROM meta.collections \
+            WHERE collection ->> 'type' IS DISTINCT FROM 'Catalog'"
         ))
         .fetch_one(&self.pool)
         .await?;

@@ -47,6 +47,8 @@ pub async fn attach(
         {
             let client = ogcapi::client::Client::new(target.as_str())?;
             let mut collection = client.collection(collection).await?;
+            // a collection that lists assets is a STAC collection
+            collection.stac();
             collection.assets.extend(assets);
             client.update_collection(&collection).await?;
             return Ok(());
@@ -61,6 +63,8 @@ pub async fn attach(
                 .read_collection(collection)
                 .await?
                 .context("no collection to list the asset in")?;
+            // a collection that lists assets is a STAC collection
+            collection.stac();
             collection.assets.extend(assets);
             db.update_collection(&collection).await?;
             return Ok(());

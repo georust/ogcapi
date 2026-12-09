@@ -1,3 +1,5 @@
+use sqlx::types::Json;
+
 use ogcapi_types::{
     common::{Bbox, Crs, Exception},
     features::{Feature, FeatureCollection, Query},
@@ -5,33 +7,7 @@ use ogcapi_types::{
 
 use crate::{CollectionTransactions, FeatureTransactions, not_found};
 
-use super::{Db, datetime_condition, envelopes, items_table};
-
-/// The columns of a feature, in the system of `$1`.
-macro_rules! rows {
-    () => {
-        "items.id, items.collection, properties, \
-        ST_AsGeoJSON(ST_Transform(geom, $1))::jsonb AS geometry, links"
-    };
-}
-
-#[cfg(not(feature = "stac"))]
-const ROWS: &str = rows!();
-
-/// With `stac`, those of an item too: its box, where it has a geometry.
-#[cfg(feature = "stac")]
-const ROWS: &str = concat!(
-    rows!(),
-    ", meta.collection ->> 'stac_version' AS stac_version, \
-    COALESCE(meta.collection -> 'stac_extensions', '[]'::jsonb) AS stac_extensions, \
-    assets, \
-    COALESCE(bbox, CASE WHEN geom IS NOT NULL THEN array_to_json(ARRAY[ \
-        st_xmin(st_transform(geom, 4326)::box2d), \
-        st_ymin(st_transform(geom, 4326)::box2d), \
-        st_xmax(st_transform(geom, 4326)::box2d), \
-        st_ymax(st_transform(geom, 4326)::box2d) \
-    ])::jsonb END) AS bbox"
-);
+use super::{Db, datetime_condition, envelopes, feature_columns, items_table};
 
 /// A feature's geometry from its `GeoJSON` in `$1`, CRS84 (Part 4,
 /// /req/features/default-crs), in the system of the collection `$2`.
@@ -85,16 +61,17 @@ impl FeatureTransactions for Db {
             return Ok(None);
         };
 
-        let feature: Option<sqlx::types::Json<Feature>> = sqlx::query_scalar(&format!(
+        let feature: Option<Json<Feature>> = sqlx::query_scalar(&format!(
             r"
             SELECT row_to_json(t)
             FROM (
-                SELECT {ROWS}
+                SELECT {}
                 FROM {table} items JOIN meta.collections meta
                     ON items.collection = meta.id
                 WHERE items.id = $2
             ) t
-            "
+            ",
+            feature_columns("items.properties")
         ))
         .bind(srid(crs)?)
         .bind(id)
@@ -122,7 +99,8 @@ impl FeatureTransactions for Db {
                 properties = $1 -> 'properties',
                 geom = {GEOMETRY},
                 links = $1 -> 'links',
-                assets = COALESCE($1 -> 'assets', '{{}}'::jsonb)
+                assets = COALESCE($1 -> 'assets', '{{}}'::jsonb),
+                bbox = $1 -> 'bbox'
             WHERE id = $1 ->> 'id'
             "
         ))
@@ -222,7 +200,7 @@ impl FeatureTransactions for Db {
             r"
             SELECT array_to_json(array_agg(row_to_json(t)))
             FROM (
-                SELECT {ROWS}
+                SELECT {}
                 FROM {table} items JOIN meta.collections meta
                     ON items.collection = meta.id
                 WHERE {}
@@ -231,6 +209,7 @@ impl FeatureTransactions for Db {
                 OFFSET {}
             ) t
             ",
+            feature_columns("items.properties"),
             conditions(2),
             query
                 .limit
@@ -241,7 +220,7 @@ impl FeatureTransactions for Db {
         for (k, v) in &kv {
             fetch = fetch.bind(k.as_str()).bind(v.as_str());
         }
-        let features: Option<sqlx::types::Json<Vec<Feature>>> = fetch.fetch_one(&self.pool).await?;
+        let features: Option<Json<Vec<Feature>>> = fetch.fetch_one(&self.pool).await?;
 
         let features = features.map_or_default(|f| f.0);
         let mut fc = FeatureCollection::new(features);

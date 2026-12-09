@@ -262,7 +262,10 @@ expression: api
           },
           "license": {
             "description": "Collection's license(s), either a SPDX License identifier, `various` if\nmultiple licenses apply or `proprietary` for all other cases.",
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "links": {
             "items": {
@@ -301,8 +304,11 @@ expression: api
             "type": "array"
           },
           "stac_version": {
-            "description": "The STAC version the Collection implements.",
-            "type": "string"
+            "description": "The STAC version the Collection implements: a collection that has it\nis a STAC collection.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "storageCrs": {
             "type": "string"
@@ -329,8 +335,11 @@ expression: api
             ]
           },
           "type": {
-            "description": "Must be set to `Collection` to be a valid Collection.",
-            "type": "string"
+            "description": "`Collection` for a STAC collection; `Catalog` for a catalog kept among\nthe collections, which is none.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "updateFrequency": {
             "description": "A time interval of sampling location. The time unit of this property is millisecond.",
@@ -342,8 +351,7 @@ expression: api
           }
         },
         "required": [
-          "id",
-          "license"
+          "id"
         ],
         "type": "object"
       },
@@ -717,23 +725,29 @@ expression: api
         "type": "object"
       },
       "Feature": {
-        "description": "Abstraction of real world phenomena (ISO 19101-1:2014)",
+        "additionalProperties": {
+          "description": "The members this build has no field for (RFC 7946, section 6.1), kept\nas they are."
+        },
+        "description": "Abstraction of real world phenomena (ISO 19101-1:2014)\n\nA member of another standard, behind its Cargo feature, is written only\nwhere it is set, so a feature reads and writes alike in every build; what\na build has no field for is kept in `additional_properties`. Made with\n[`Feature::default`] or [`Feature::new`], its fields then set.",
         "properties": {
           "assets": {
             "additionalProperties": {
               "$ref": "#/components/schemas/Asset"
             },
-            "description": "Dictionary of asset objects that can be downloaded, each with a unique key.",
+            "description": "Dictionary of asset objects that can be downloaded, each with a unique\nkey: an item has it, empty where it has none to give.",
             "propertyNames": {
               "type": "string"
             },
-            "type": "object"
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "bbox": {
             "oneOf": [
               {
                 "$ref": "#/components/schemas/Bbox",
-                "description": "Bounding Box of the asset represented by this Item, formatted according to RFC 7946, section 5."
+                "description": "The bounding box of the feature (RFC 7946, section 5)."
               },
               {
                 "type": "null"
@@ -1032,8 +1046,11 @@ expression: api
             "type": "array"
           },
           "stac_version": {
-            "description": "The STAC version the Item implements.",
-            "type": "string"
+            "description": "The STAC version the Item implements: a feature that has it is an\nitem.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "temporalGeometry": {
             "oneOf": [
@@ -1056,18 +1073,8 @@ expression: api
             ]
           },
           "time": {
-            "description": "Life span information for the moving feature.\nSee [MF-Json 7.2.3 LifeSpan](https://docs.ogc.org/is/19-045r3/19-045r3.html#time)",
-            "items": {
-              "items": {
-                "format": "date-time",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "type": "array"
-            },
-            "type": "array"
+            "description": "Life span information for the moving feature, or what another standard\nsays of the feature's time under the name.\nSee [MF-Json 7.2.3 LifeSpan](https://docs.ogc.org/is/19-045r3/19-045r3.html#time)",
+            "type": "object"
           },
           "trs": {
             "$ref": "#/components/schemas/Trs"
@@ -1648,7 +1655,10 @@ expression: api
           },
           "id": {
             "description": "Identifier for the Catalog.",
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "keywords": {
             "items": {
@@ -1681,8 +1691,11 @@ expression: api
             "type": "array"
           },
           "stac_version": {
-            "description": "The STAC version the Catalog implements.",
-            "type": "string"
+            "description": "The STAC version the Catalog implements, where it is one.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "title": {
             "description": "The title of the API.",
@@ -1692,13 +1705,13 @@ expression: api
             ]
           },
           "type": {
-            "description": "Set to `Catalog` if this Catalog only implements the Catalog spec.",
-            "type": "string"
+            "description": "`Catalog`, where the landing page is the root catalog of a STAC API.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
-        "required": [
-          "id"
-        ],
         "type": "object"
       },
       "Link": {

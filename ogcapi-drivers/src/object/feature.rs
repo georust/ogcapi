@@ -195,17 +195,16 @@ impl ObjectDriver {
 /// collection's description as its parent and collection.
 fn stored(feature: &Feature) -> Feature {
     let link = |href: &str, rel: &str| Link::new(href, rel).mediatype(JSON);
-    Feature {
-        links: stored_links(
-            &feature.links,
-            [
-                link("../../catalog.json", ROOT),
-                link("../collection.json", PARENT),
-                link("../collection.json", COLLECTION),
-            ],
-        ),
-        ..feature.clone()
-    }
+    let mut stored = feature.clone();
+    stored.links = stored_links(
+        &feature.links,
+        [
+            link("../../catalog.json", ROOT),
+            link("../collection.json", PARENT),
+            link("../collection.json", COLLECTION),
+        ],
+    );
+    stored
 }
 
 /// The refusal of a coordinate reference system other than CRS84 (or
