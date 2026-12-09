@@ -11,13 +11,12 @@ keywords.workspace = true
 include = ["/src", "/assets"]
 
 [features]
-default = ["common", "edr", "features", "processes", "tiles", "postgres"]
+default = ["edr", "features", "processes", "tiles", "postgres"]
 
 # drivers
 postgres = ["ogcapi-drivers/postgres"]
 
 # standards
-common = ["ogcapi-types/common", "ogcapi-drivers/common"]
 features = ["ogcapi-types/features", "ogcapi-drivers/features"]
 edr = ["ogcapi-types/edr", "ogcapi-drivers/edr"]
 processes = [
@@ -82,9 +81,10 @@ utoipa-axum = "0.3.0"
 utoipa-swagger-ui = { version = "10.0", features = ["axum"] }
 
 ogcapi-types = { path = "../ogcapi-types", version = "0.3", default-features = false, features = [
+    "common",
     "utoipa",
 ] }
-ogcapi-drivers = { path = "../ogcapi-drivers", version = "0.3", default-features = false }
+ogcapi-drivers = { path = "../ogcapi-drivers", version = "0.3", default-features = false, features = ["common"] }
 ogcapi-processes = { path = "../ogcapi-processes", version = "0.3", optional = true, default-features = false }
 
 [dev-dependencies]

@@ -25,7 +25,7 @@ object = [
     "dep:uuid",
 ]
 s3 = ["object", "object_store/aws"]
-postgres = ["dep:sqlx", "dep:rink-core", "dep:url"]
+postgres = ["common", "dep:sqlx", "dep:rink-core", "dep:url"]
 
 # standards
 common = ["ogcapi-types/common"]

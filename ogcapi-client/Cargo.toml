@@ -16,7 +16,7 @@ processes = ["ogcapi-types/processes"]
 
 stac = ["features", "ogcapi-types/stac"]
 
-blocking = ["reqwest/blocking"]
+blocking = ["features", "reqwest/blocking"]
 
 [dependencies]
 futures-core = "0.3"

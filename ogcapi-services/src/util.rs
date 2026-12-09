@@ -33,6 +33,24 @@ pub(crate) fn url_replace_segments(
     url_plus_segments(url, segments)
 }
 
+/// The offsets of the pages before and after a page at `offset` of at most
+/// `limit` items, of which `returned` were answered and, where known,
+/// `matched` match: none before the first page, none after the last.
+#[cfg(any(feature = "features", feature = "processes", feature = "stac"))]
+pub(crate) fn neighbours(
+    offset: usize,
+    limit: usize,
+    returned: usize,
+    matched: Option<u64>,
+) -> (Option<usize>, Option<usize>) {
+    let previous = (offset > 0).then(|| offset.saturating_sub(limit));
+    let further = match matched {
+        Some(matched) => matched > offset.saturating_add(limit) as u64,
+        None => limit > 0 && returned == limit,
+    };
+    (previous, further.then(|| offset.saturating_add(limit)))
+}
+
 /// Helper function to read-lock a `RwLock`, recovering from poisoning if necessary.
 pub fn read_lock<T>(lock: &std::sync::RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
     match lock.read() {

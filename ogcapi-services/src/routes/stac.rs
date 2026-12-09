@@ -21,6 +21,7 @@ use ogcapi_types::{
 use crate::{
     AppState, Error, Result,
     extractors::{Qs, RemoteUrl},
+    util::neighbours,
 };
 
 /// Search STAC items with simple filtering.
@@ -153,20 +154,18 @@ pub(crate) async fn search(
         }
 
         if let Some(offset) = params.offset {
-            if offset != 0 && offset >= limit {
-                params.offset = Some(offset - limit);
-                url.set_query(serde_qs::to_string(&params).ok().as_deref());
-                let previous = Link::new(&url, PREV).mediatype(GEO_JSON);
-                fc.links.insert_or_update(&[previous]);
-            }
-
-            if let Some(number_matched) = fc.number_matched
-                && number_matched > offset + limit
-            {
-                params.offset = Some(offset + limit);
-                url.set_query(serde_qs::to_string(&params).ok().as_deref());
-                let next = Link::new(&url, NEXT).mediatype(GEO_JSON);
-                fc.links.insert_or_update(&[next]);
+            let (offset, limit) = (
+                usize::try_from(offset).context("offset")?,
+                usize::try_from(limit).context("limit")?,
+            );
+            let (previous, next) = neighbours(offset, limit, fc.features.len(), fc.number_matched);
+            for (offset, rel) in [(previous, PREV), (next, NEXT)] {
+                if let Some(offset) = offset {
+                    params.offset = Some(offset as u64);
+                    url.set_query(Some(&serde_qs::to_string(&params)?));
+                    fc.links
+                        .insert_or_update(&[Link::new(&url, rel).mediatype(GEO_JSON)]);
+                }
             }
         }
     }

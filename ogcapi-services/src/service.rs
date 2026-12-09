@@ -7,7 +7,9 @@ use axum::{
     extract::Request,
     http::{
         StatusCode,
-        header::{AUTHORIZATION, CONTENT_TYPE, COOKIE, PROXY_AUTHORIZATION, SET_COOKIE},
+        header::{
+            AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, PROXY_AUTHORIZATION, SET_COOKIE,
+        },
     },
     response::{AppendHeaders, IntoResponse, Response},
     routing::Route,
@@ -250,6 +252,7 @@ fn default_middleware() -> BoxCloneSyncServiceLayer<Route, Request, Response, In
         .layer(CorsLayer::permissive())
         .layer(CatchPanicLayer::custom(handle_panic))
         .propagate_x_request_id()
+        .layer(axum::middleware::map_response(as_exception))
         .into_inner();
 
     let inner = (MapResponseBodyLayer::new(Body::new), inner); // erase complex type after compression layer
@@ -262,22 +265,50 @@ async fn handler_404() -> impl IntoResponse {
     Error::NotFound
 }
 
-/// Custom panic handler
+/// A refusal of axum's own (a path, a query or a body that doesn't parse, a
+/// method not allowed) answered as an exception, as every other refusal is,
+/// with the headers it has (a 405's `Allow`).
+async fn as_exception(response: Response) -> Response {
+    let status = response.status();
+    let plain = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .is_none_or(|content_type| content_type.as_bytes().starts_with(b"text/plain"));
+    if !status.is_client_error() || !plain {
+        return response;
+    }
+    let (mut parts, body) = response.into_parts();
+    let detail = axum::body::to_bytes(body, 64 * 1024)
+        .await
+        .unwrap_or_default();
+    let mut exception = Exception::new_from_status(status.as_u16());
+    if !detail.is_empty() {
+        exception = exception.detail(String::from_utf8_lossy(&detail));
+    }
+    let answer = Error::from(exception).into_response();
+    parts.headers.remove(CONTENT_LENGTH);
+    parts.headers.extend(answer.headers().clone());
+    let (_, body) = answer.into_parts();
+    Response::from_parts(parts, body)
+}
+
+/// A panic is logged with its message and answered without it.
 #[allow(
     clippy::needless_pass_by_value,
     reason = "required by `CatchPanicLayer`"
 )]
 fn handle_panic(err: Box<dyn Any + Send + 'static>) -> Response<Body> {
     let details = if let Some(s) = err.downcast_ref::<String>() {
-        s.clone()
+        s.as_str()
     } else if let Some(&s) = err.downcast_ref::<&str>() {
-        s.to_string()
+        s
     } else {
-        "Unknown panic message".to_string()
+        "Unknown panic message"
     };
+    tracing::error!("Panic: {details}");
 
-    let body =
-        Exception::new_from_status(StatusCode::INTERNAL_SERVER_ERROR.as_u16()).detail(details);
+    let body = Exception::new_from_status(StatusCode::INTERNAL_SERVER_ERROR.as_u16())
+        .detail("an internal server error occurred");
 
     (
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -329,4 +360,44 @@ enum ApiType {
     Tiles,
     #[cfg(feature = "processes")]
     Processes,
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{
+        Router,
+        body::Body,
+        extract::Path,
+        http::{Request, StatusCode, header::ALLOW},
+        routing::get,
+    };
+    use tower::ServiceExt;
+
+    use super::default_middleware;
+
+    #[tokio::test]
+    async fn axum_s_refusals_are_exceptions() {
+        let app = Router::new()
+            .route(
+                "/{n}",
+                get(|Path(n): Path<u8>| async move { n.to_string() }),
+            )
+            .layer(default_middleware());
+
+        let path = app
+            .clone()
+            .oneshot(Request::get("/x").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(path.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(path.headers()["content-type"], "application/problem+json");
+
+        let method = app
+            .oneshot(Request::post("/1").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(method.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(method.headers()["content-type"], "application/problem+json");
+        assert!(method.headers().contains_key(ALLOW));
+    }
 }

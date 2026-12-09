@@ -193,6 +193,7 @@ impl Serialize for Crs {
 
 /// CRS Authorities
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq, PartialOrd, Ord, Clone, Hash)]
+#[non_exhaustive]
 pub enum Authority {
     OGC,
     EPSG,

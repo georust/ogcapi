@@ -37,13 +37,21 @@ where
         } else {
             let host = TypedHeader::<Host>::from_request_parts(parts, state)
                 .await
-                .context("Unable to extract host")?;
+                .map_err(|_| {
+                    Error::ApiException(
+                        (
+                            StatusCode::BAD_REQUEST,
+                            "a request names its host".to_string(),
+                        )
+                            .into(),
+                    )
+                })?;
 
-            let proto = parts
-                .headers
-                .get("X-Forwarded-Proto")
-                .and_then(|f| f.to_str().ok())
-                .unwrap_or("http");
+            // a scheme only, so that a header can't move the links elsewhere
+            let proto = match parts.headers.get("X-Forwarded-Proto").map(|f| f.to_str()) {
+                Some(Ok(proto)) if proto.eq_ignore_ascii_case("https") => "https",
+                _ => "http",
+            };
 
             if let Some(port) = host.port() {
                 format!("{}://{}:{}{}", proto, host.hostname(), port, uri.0)

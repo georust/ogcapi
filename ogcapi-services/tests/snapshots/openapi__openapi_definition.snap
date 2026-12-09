@@ -4377,7 +4377,9 @@ expression: api
             "name": "limit",
             "required": false,
             "schema": {
-              "minimum": 0,
+              "default": 10,
+              "maximum": 10000,
+              "minimum": 1,
               "type": "integer"
             }
           },

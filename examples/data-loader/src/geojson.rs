@@ -156,7 +156,7 @@ pub mod client {
                     bbox: vec![crate::rounded_outward(&bbox)],
                     crs: collection.storage_crs.clone(),
                 }),
-                temporal: None,
+                ..Default::default()
             });
             client.update_collection(&collection).await?;
         }

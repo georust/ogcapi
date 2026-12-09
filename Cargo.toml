@@ -10,7 +10,6 @@ members = [
     "ogcapi-types",
     "examples/*",
 ]
-exclude = ["examples/*"]
 default-members = ["ogcapi"]
 
 [workspace.package]

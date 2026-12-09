@@ -29,18 +29,19 @@ default = [
 ]
 
 # components
-types = ["dep:ogcapi-types"]
+types = ["dep:ogcapi-types", "ogcapi-types/common"]
 client = ["dep:ogcapi-client"]
-drivers = ["dep:ogcapi-drivers"]
+drivers = ["dep:ogcapi-drivers", "ogcapi-drivers/common"]
 services = ["dep:ogcapi-services"]
 
 # standards
 common = [
     "ogcapi-types?/common",
     "ogcapi-drivers?/common",
-    "ogcapi-services?/common",
 ]
 edr = ["ogcapi-types?/edr", "ogcapi-drivers?/edr", "ogcapi-services?/edr"]
+movingfeatures = ["ogcapi-types?/movingfeatures"]
+records = ["ogcapi-types?/records"]
 features = [
     "ogcapi-types?/features",
     "ogcapi-client?/features",

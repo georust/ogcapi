@@ -33,6 +33,21 @@ CASE
 END
 ";
 
+/// A creation's error, a conflict where a collection of the id exists: its
+/// table (`duplicate_table`) or its description (a unique violation).
+fn existing(error: sqlx::Error, id: &str) -> anyhow::Error {
+    let exists = error.as_database_error().is_some_and(|error| {
+        error.is_unique_violation() || error.code().as_deref() == Some("42P07")
+    });
+    if exists {
+        Exception::new_from_status(409)
+            .detail(format!("a collection `{id}` exists"))
+            .into()
+    } else {
+        error.into()
+    }
+}
+
 #[async_trait::async_trait]
 impl CollectionTransactions for Db {
     async fn create_collection(&self, collection: &Collection) -> anyhow::Result<String> {
@@ -66,7 +81,8 @@ impl CollectionTransactions for Db {
             collection.id
         ))
         .execute(&mut *tx)
-        .await?;
+        .await
+        .map_err(|error| existing(error, &collection.id))?;
 
         for index in ["btree (collection)", "gin (properties)", "gist (geom)"] {
             sqlx::query(&format!("CREATE INDEX ON {table} USING {index}"))
@@ -78,7 +94,8 @@ impl CollectionTransactions for Db {
             .bind(&collection.id)
             .bind(Json(collection))
             .execute(&mut *tx)
-            .await?;
+            .await
+            .map_err(|error| existing(error, &collection.id))?;
 
         tx.commit().await?;
 

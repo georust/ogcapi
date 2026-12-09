@@ -180,18 +180,39 @@ const CATALOG: &str = "catalog.json";
 /// A collection's description.
 const COLLECTION_FILE: &str = "collection.json";
 
+/// The names Windows keeps for its devices, which a file of the name opens
+/// with any extension (Naming Files, Paths, and Namespaces).
+const DEVICES: [&str; 28] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "COM¹", "COM²", "COM³", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8",
+    "LPT9", "LPT¹", "LPT²", "LPT³",
+];
+
 /// `id` as one segment of a path; `None` for an id that is none: empty, `.`,
-/// `..`, or holding a `/` or a control character.
+/// `..`, or holding a `/` or a control character, and for one that a file
+/// system on Windows reads as no name or as another path (Naming Files, Paths,
+/// and Namespaces): holding one of `\ : < > " | ? *`, ending in a period or a
+/// space, which it drops, or naming a device.
 fn segment(id: &str) -> Option<PathPart<'_>> {
-    if id.is_empty() {
+    let name = id.split_once('.').map_or(id, |(name, _)| name);
+    if id.is_empty()
+        || id.contains(['\\', ':', '<', '>', '"', '|', '?', '*'])
+        || id.ends_with(['.', ' '])
+        || DEVICES.iter().any(|device| names(name, device))
+    {
         return None;
     }
     PathPart::parse(id).ok()
 }
 
+/// Whether `id` names `reserved`, ignoring case as a file system may.
+fn names(id: &str, reserved: &str) -> bool {
+    id.eq_ignore_ascii_case(reserved)
+}
+
 /// A collection's segment, `None` where it is the catalog's or the jobs'.
 fn collection_part(id: &str) -> Option<PathPart<'_>> {
-    if matches!(id, CATALOG | "jobs") {
+    if names(id, CATALOG) || names(id, "jobs") {
         return None;
     }
     segment(id)
@@ -200,7 +221,7 @@ fn collection_part(id: &str) -> Option<PathPart<'_>> {
 /// A feature's or an asset's segment beside the collection's description,
 /// `None` where it is the description's.
 fn item_part(id: &str) -> Option<PathPart<'_>> {
-    if id == COLLECTION_FILE {
+    if names(id, COLLECTION_FILE) {
         return None;
     }
     segment(id)

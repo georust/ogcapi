@@ -30,7 +30,7 @@ use crate::{
     AppState, Drivers, Error, Result,
     extractors::RemoteUrl,
     processes::{ProcessExecuteResponse, ProcessResultsResponse, ValidParams},
-    util::{read_lock, url_plus_segments, url_replace_segments, write_lock},
+    util::{neighbours, read_lock, url_plus_segments, url_replace_segments, write_lock},
 };
 
 const CONFORMANCE: [&str; 5] = [
@@ -99,20 +99,13 @@ async fn processes(
     let mut links = vec![Link::new(url.clone(), SELF).mediatype(JSON)];
 
     if query.limit.is_some() {
-        if offset != 0 && offset >= limit {
-            query.offset = Some(offset - limit);
-            let query_string = serde_qs::to_string(&query)?;
-            url.set_query(Some(&query_string));
-            let previous = Link::new(&url, PREV).mediatype(JSON);
-            links.push(previous);
-        }
-
-        if summaries.len() == limit {
-            query.offset = Some(offset + limit);
-            let query_string = serde_qs::to_string(&query)?;
-            url.set_query(Some(&query_string));
-            let next = Link::new(&url, NEXT).mediatype(JSON);
-            links.push(next);
+        let (previous, next) = neighbours(offset, limit, summaries.len(), None);
+        for (offset, rel) in [(previous, PREV), (next, NEXT)] {
+            if let Some(offset) = offset {
+                query.offset = Some(offset);
+                url.set_query(Some(&serde_qs::to_string(&query)?));
+                links.push(Link::new(&url, rel).mediatype(JSON));
+            }
         }
     }
 
@@ -489,8 +482,8 @@ fn negotiate_execution_mode(
 )]
 async fn jobs(
     State(state): State<AppState>,
-    RemoteUrl(url): RemoteUrl,
-    Query(query): Query<LimitOffsetPagination>,
+    RemoteUrl(mut url): RemoteUrl,
+    Query(mut query): Query<LimitOffsetPagination>,
 ) -> Result<Json<JobList>> {
     const DEFAULT_LIMIT: usize = 10;
     const MAX_LIMIT: usize = 100;
@@ -502,11 +495,14 @@ async fn jobs(
 
     let mut links = vec![Link::new(url.clone(), SELF).mediatype(JSON)];
 
-    if jobs.len() >= limit {
-        let mut next_url = url.clone();
-        let next_offset = offset + limit;
-        next_url.set_query(Some(&format!("limit={limit}&offset={next_offset}")));
-        links.push(Link::new(&next_url, NEXT).mediatype(JSON));
+    let (previous, next) = neighbours(offset, limit, jobs.len(), None);
+    query.limit = Some(limit);
+    for (offset, rel) in [(previous, PREV), (next, NEXT)] {
+        if let Some(offset) = offset {
+            query.offset = Some(offset);
+            url.set_query(Some(&serde_qs::to_string(&query)?));
+            links.push(Link::new(&url, rel).mediatype(JSON));
+        }
     }
 
     Ok(Json(JobList { jobs, links }))

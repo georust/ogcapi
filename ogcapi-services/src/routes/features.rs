@@ -22,7 +22,7 @@ use ogcapi_types::{
 use crate::{
     AppState, Error, Result,
     extractors::{Qs, RemoteUrl},
-    util::write_lock,
+    util::{neighbours, write_lock},
 };
 
 const CONFORMANCE: [&str; 4] = [
@@ -364,29 +364,14 @@ async fn items(
     if let Some(limit) = query.limit
         && let Some(offset) = query.offset
     {
-        if offset != 0 && offset >= limit {
-            query.offset = Some(offset - limit);
-            url.set_query(serde_qs::to_string(&query).ok().as_deref());
-            let previous = Link::new(&url, PREV).mediatype(GEO_JSON);
-            fc.links.insert_or_update(&[previous]);
-        }
-
-        let mut next = false;
-        if let Some(number_matched) = fc.number_matched
-            && number_matched > offset.saturating_add(limit) as u64
-        {
-            next = true;
-        }
-        if let Some(number_returned) = fc.number_returned
-            && number_returned == limit as u64
-        {
-            next = true;
-        }
-        if next {
-            query.offset = Some(offset.saturating_add(limit));
-            url.set_query(serde_qs::to_string(&query).ok().as_deref());
-            let next = Link::new(&url, NEXT).mediatype(GEO_JSON);
-            fc.links.insert_or_update(&[next]);
+        let (previous, next) = neighbours(offset, limit, fc.features.len(), fc.number_matched);
+        for (offset, rel) in [(previous, PREV), (next, NEXT)] {
+            if let Some(offset) = offset {
+                query.offset = Some(offset);
+                url.set_query(Some(&page_query(&query)?));
+                fc.links
+                    .insert_or_update(&[Link::new(&url, rel).mediatype(GEO_JSON)]);
+            }
         }
     }
 
@@ -449,6 +434,11 @@ async fn items(
 
 //     Ok(Json(queryables))
 // }
+
+/// The query of a link to another page: it selects what this one does.
+fn page_query(query: &Query) -> Result<String> {
+    Ok(serde_qs::to_string(query).context("a query as the query of a link")?)
+}
 
 fn is_supported_crs(collection: &Collection, crs: &Crs) -> Result<()> {
     if collection.crs.contains(crs) {

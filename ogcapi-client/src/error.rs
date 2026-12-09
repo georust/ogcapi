@@ -4,6 +4,7 @@ use ogcapi_types::common::Exception;
 
 /// Errors which can occur when fetching, and decoding OGCAPI entities.
 #[derive(Error, Debug)]
+#[non_exhaustive]
 pub enum Error {
     #[error("Encountered a request error: {0}")]
     RequestError(#[from] reqwest::Error),

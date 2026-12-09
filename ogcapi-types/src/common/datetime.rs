@@ -1,5 +1,5 @@
+use std::fmt;
 use std::str::FromStr;
-use std::{cmp::Ordering, fmt};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
@@ -88,18 +88,6 @@ impl FromStr for Datetime {
             Ok(Datetime::Interval { from, to })
         } else {
             Ok(Datetime::Datetime(DateTime::parse_from_rfc3339(s)?.into()))
-        }
-    }
-}
-
-impl PartialOrd for IntervalDatetime {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        match self {
-            IntervalDatetime::Datetime(d) => match other {
-                IntervalDatetime::Datetime(o) => d.partial_cmp(o),
-                IntervalDatetime::Open => Some(Ordering::Less),
-            },
-            IntervalDatetime::Open => Some(Ordering::Less),
         }
     }
 }

@@ -17,7 +17,10 @@ pub struct Query {
     /// in the response document. Nested objects contained
     /// within the explicitly requested items shall not be counted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "utoipa", param(nullable = false))]
+    #[cfg_attr(
+        feature = "utoipa",
+        param(nullable = false, minimum = 1, maximum = 10000, default = 10)
+    )]
     pub limit: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "utoipa", param(nullable = false))]

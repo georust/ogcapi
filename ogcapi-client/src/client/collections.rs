@@ -8,7 +8,7 @@ use ogcapi_types::common::{
     link_rel::{DATA, NEXT},
 };
 
-use crate::client::BoxFuture;
+use crate::client::{BoxFuture, is_rel};
 use crate::{Client, Error};
 
 impl Client {
@@ -40,7 +40,7 @@ impl Client {
     pub async fn collections(&self) -> Result<CollectionsStream, Error> {
         let root = self.root().await?;
 
-        if let Some(link) = root.links.iter().find(|l| l.rel == DATA) {
+        if let Some(link) = root.links.iter().find(|l| is_rel(l, DATA)) {
             let page = self
                 .fetch::<ogcapi_types::common::Collections>(&link.href)
                 .await?;
@@ -93,7 +93,7 @@ impl Stream for CollectionsStream {
                 return Poll::Ready(Some(Ok(value)));
             }
 
-            if let Some(link) = this.links.iter().find(|l| l.rel == NEXT) {
+            if let Some(link) = this.links.iter().find(|l| is_rel(l, NEXT)) {
                 let href = link.href.clone();
                 let client = this.client.clone();
                 this.pending = Some(Box::pin(async move {
