@@ -5,6 +5,8 @@ pub mod postgres;
 
 #[cfg(any(feature = "features", feature = "edr"))]
 use ogcapi_types::common::Crs;
+#[cfg(feature = "processes")]
+use ogcapi_types::common::Exception;
 #[cfg(feature = "common")]
 use ogcapi_types::common::{Collection, Collections, Query as CollectionQuery};
 #[cfg(feature = "edr")]
@@ -116,12 +118,23 @@ pub trait JobHandler: Send + Sync {
         status: &StatusCode,
         message: Option<String>,
         links: Vec<Link>,
-        results: Option<ogcapi_types::processes::ExecuteResults>,
+        outcome: Option<JobOutcome>,
     ) -> anyhow::Result<()>;
 
     async fn dismiss(&self, id: &str) -> anyhow::Result<Option<StatusInfo>>;
 
     async fn results(&self, id: &str) -> anyhow::Result<ProcessResult>;
+}
+
+/// What a job finished with, kept as its results.
+#[cfg(feature = "processes")]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum JobOutcome {
+    /// A process's results.
+    Process(ogcapi_types::processes::ExecuteResults),
+    /// The exception the job failed with.
+    Failed(Exception),
 }
 
 #[cfg(feature = "processes")]
@@ -130,7 +143,7 @@ pub enum ProcessResult {
     NoSuchJob,
     NotReady,
     Results {
-        results: ogcapi_types::processes::ExecuteResults,
+        results: JobOutcome,
         response_mode: Response,
     },
 }

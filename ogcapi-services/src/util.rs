@@ -1,4 +1,6 @@
-#[cfg(feature = "features")]
+#[cfg(feature = "processes")]
+use axum::http::HeaderMap;
+#[cfg(any(feature = "features", feature = "processes"))]
 use axum::http::HeaderName;
 use tracing::error;
 use url::Url;
@@ -51,6 +53,36 @@ pub(crate) fn neighbours(
         None => limit > 0 && returned == limit,
     };
     (previous, further.then(|| offset.saturating_add(limit)))
+}
+
+/// The header of a request's preferences (RFC 7240, section 2).
+#[cfg(feature = "processes")]
+const PREFER: HeaderName = HeaderName::from_static("prefer");
+
+/// The header of the preferences a response honored (RFC 7240, section 3).
+#[cfg(feature = "processes")]
+pub(crate) const PREFERENCE_APPLIED: HeaderName = HeaderName::from_static("preference-applied");
+
+/// The preferences of a request, in every `Prefer` header, each as stated.
+#[cfg(feature = "processes")]
+fn preferences(headers: &HeaderMap) -> impl Iterator<Item = &str> {
+    headers
+        .get_all(PREFER)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+}
+
+/// Whether a request states the preference `token`, with any parameters.
+#[cfg(feature = "processes")]
+pub(crate) fn prefers(headers: &HeaderMap, token: &str) -> bool {
+    preferences(headers).any(|preference| {
+        preference
+            .split(';')
+            .next()
+            .is_some_and(|name| name.trim().eq_ignore_ascii_case(token))
+    })
 }
 
 /// Helper function to read-lock a `RwLock`, recovering from poisoning if necessary.

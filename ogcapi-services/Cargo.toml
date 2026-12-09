@@ -24,7 +24,7 @@ processes = [
     "ogcapi-drivers/processes",
     "dep:ogcapi-processes",
     "dep:schemars",
-    "dep:mail-builder",
+    "dep:uuid",
 ]
 stac = ["ogcapi-types/stac", "ogcapi-drivers/stac"]
 styles = ["ogcapi-types/styles", "ogcapi-drivers/styles"]
@@ -45,7 +45,6 @@ dotenvy = "0.15.7"
 futures = "0.3.32"
 headers = "0.4.1"
 hyper = "1.9"
-mail-builder = { version = "0.4.4", optional = true }
 openapiv3 = "2.2"
 schemars = { version = "1.2", optional = true }
 serde = { workspace = true }
@@ -75,6 +74,7 @@ utoipa = { workspace = true, features = [
 ] }
 utoipa-axum = "0.3.0"
 utoipa-swagger-ui = { version = "10.0", features = ["axum"] }
+uuid = { version = "1.23", optional = true, features = ["v4"] }
 
 ogcapi-types = { path = "../ogcapi-types", version = "0.3", default-features = false, features = [
     "common",

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::{Map, Value};
 
 use crate::common::{Bbox, Link, OGC_CRS84};
@@ -53,6 +53,8 @@ pub enum InputValueNoObject {
     Bbox(BoundingBox), // bbox is actually an object
 }
 
+/// A bounding box (bbox.yaml): its `bbox` and its `crs`; another member,
+/// which the schema allows, is passed over.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 pub struct BoundingBox {
@@ -73,12 +75,28 @@ pub struct QualifiedInputValue {
     pub format: Format,
 }
 
+/// The value of a qualified input (inputValue.yaml): a value of a type of its
+/// own, or an object.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(untagged)]
 pub enum InputValue {
+    #[serde(deserialize_with = "no_object")]
     InputValueNoObject(InputValueNoObject),
     Object(Map<String, Value>),
+}
+
+/// A value of a type of its own, where every bounding box is an object too:
+/// an object with a member beside `bbox` and `crs`, a feature collection of
+/// `GeoJSON`, is the object it is.
+fn no_object<'de, D: Deserializer<'de>>(deserializer: D) -> Result<InputValueNoObject, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    if let Value::Object(members) = &value
+        && members.keys().any(|key| key != "bbox" && key != "crs")
+    {
+        return Err(de::Error::custom("an object"));
+    }
+    InputValueNoObject::deserialize(value).map_err(de::Error::custom)
 }
 
 /// Process execution output

@@ -28,6 +28,8 @@ pub struct StringInput(String);
 const DOUBLE_MIN_EXCLUSIVE: f64 = 0.0;
 const DOUBLE_MAX: f64 = 10.0;
 const DOUBLE_DEFAULT: f64 = 5.0;
+/// The longest pause, in seconds, so that a request can't hold a worker.
+const PAUSE_MAX: u64 = 60;
 
 fn double_schema() -> serde_json::Value {
     serde_json::json!({
@@ -298,7 +300,11 @@ impl Processor for Echo {
                             ..Default::default()
                         },
                         min_occurs: Some(0),
-                        schema: generator.root_schema_for::<u64>().to_value(),
+                        schema: serde_json::json!({
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": PAUSE_MAX
+                        }),
                         ..Default::default()
                     },
                 ),
@@ -339,6 +345,10 @@ impl Processor for Echo {
             anyhow::bail!(
                 "Input 'doubleInput' must be greater than {DOUBLE_MIN_EXCLUSIVE} and at most {DOUBLE_MAX}"
             );
+        }
+
+        if inputs.pause.is_some_and(|pause| pause > PAUSE_MAX) {
+            anyhow::bail!("Input 'pause' is at most {PAUSE_MAX} seconds");
         }
 
         Ok(EchoParams {

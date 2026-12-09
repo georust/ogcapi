@@ -1,12 +1,17 @@
 use ogcapi_types::{
-    common::Link,
-    processes::{ExecuteResults, Response, StatusCode, StatusInfo},
+    common::{Exception, Link},
+    processes::{Response, StatusCode, StatusInfo},
 };
 use sqlx::types::Json;
 
-use crate::{JobHandler, ProcessResult, not_found};
+use crate::{JobHandler, JobOutcome, ProcessResult, not_found};
 
 use super::Db;
+
+/// The refusal of a limit or an offset beyond what a store counts.
+fn no_such_page(_: std::num::TryFromIntError) -> Exception {
+    Exception::new_from_status(400).detail("no page is that large or that far")
+}
 
 /// A job's status as `StatusInfo` reads it, `links` always a list.
 const STATUS: &str = "json_object(
@@ -60,7 +65,7 @@ impl JobHandler for Db {
 
     async fn update(&self, job: &StatusInfo) -> anyhow::Result<()> {
         let updated = sqlx::query(
-            r"
+            r#"
             UPDATE meta.jobs
             SET status = $1 -> 'status',
                 message = $1 ->> 'message',
@@ -68,12 +73,14 @@ impl JobHandler for Db {
                 progress = ($1 -> 'progress')::smallint,
                 links = $1 -> 'links'
             WHERE job_id = $1 ->> 'jobID'
-            ",
+                AND status <@ '["accepted", "running"]'::jsonb
+            "#,
         )
         .bind(sqlx::types::Json(job))
         .execute(&self.pool)
         .await?;
-        if updated.rows_affected() == 0 {
+        // a job dismissed meanwhile stays dismissed
+        if updated.rows_affected() == 0 && self.status(&job.job_id).await?.is_none() {
             return Err(not_found());
         }
         Ok(())
@@ -85,10 +92,10 @@ impl JobHandler for Db {
         status: &StatusCode,
         message: Option<String>,
         links: Vec<Link>,
-        results: Option<ExecuteResults>,
+        outcome: Option<JobOutcome>,
     ) -> anyhow::Result<()> {
         sqlx::query(
-            r"
+            r#"
             UPDATE meta.jobs
             SET status = $2,
                 message = COALESCE($3, ''),
@@ -97,14 +104,14 @@ impl JobHandler for Db {
                 finished = NOW(),
                 updated = NOW(),
                 progress = 100
-            WHERE job_id = $1
-            ",
+            WHERE job_id = $1 AND status <@ '["accepted", "running"]'::jsonb
+            "#,
         )
         .bind(job_id)
         .bind(Json(status))
         .bind(message)
         .bind(Json(links))
-        .bind(results.map(Json))
+        .bind(outcome.map(Json))
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -120,8 +127,8 @@ impl JobHandler for Db {
             LIMIT $2
             "#
         ))
-        .bind(i64::try_from(offset)?)
-        .bind(i64::try_from(limit)?)
+        .bind(i64::try_from(offset).map_err(no_such_page)?)
+        .bind(i64::try_from(limit).map_err(no_such_page)?)
         .fetch_all(&self.pool)
         .await?;
 
@@ -162,7 +169,7 @@ impl JobHandler for Db {
     }
 
     async fn results(&self, id: &str) -> anyhow::Result<ProcessResult> {
-        let results: Option<(Option<Json<ExecuteResults>>, Json<Response>)> = sqlx::query_as(
+        let results: Option<(Option<Json<JobOutcome>>, Json<Response>)> = sqlx::query_as(
             r"
             SELECT results, to_jsonb(response)
             FROM meta.jobs

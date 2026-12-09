@@ -117,6 +117,7 @@ expression: api
         ]
       },
       "BoundingBox": {
+        "description": "A bounding box (bbox.yaml): its `bbox` and its `crs`; another member,\nwhich the schema allows, is passed over.",
         "properties": {
           "bbox": {
             "$ref": "#/components/schemas/Bbox"
@@ -1460,6 +1461,7 @@ expression: api
         "description": "Process input description"
       },
       "InputValue": {
+        "description": "The value of a qualified input (inputValue.yaml): a value of a type of its\nown, or an object.",
         "oneOf": [
           {
             "$ref": "#/components/schemas/InputValueNoObject"
@@ -5508,7 +5510,7 @@ expression: api
     },
     "/jobs/{jobId}/results": {
       "get": {
-        "description": "Lists available results of a job. In case of a failure, lists exceptions instead.\n\nFor more information, see [Section 7.13](https://docs.ogc.org/is/18-062r2/18-062r2.html#sc_retrieve_job_results).\n\n",
+        "description": "Lists available results of a job. In case of a failure, the exception\ninstead.\n\nFor more information, see [Section 7.13](https://docs.ogc.org/is/18-062r2/18-062r2.html#sc_retrieve_job_results).\n\n",
         "operationId": "results",
         "parameters": [
           {
