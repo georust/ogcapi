@@ -72,7 +72,9 @@ impl Client {
     ) -> Result<ItemsStream, Error> {
         let base = self.url(&["collections", id, "items"])?;
         let qs = serde_qs::to_string(query)?;
-        let url = if qs.is_empty() {
+        // serde_qs writes a query of no parameters as `=`, the empty pair of its
+        // flattened parameters
+        let url = if qs.is_empty() || qs == "=" {
             base.to_string()
         } else {
             format!("{base}?{qs}")

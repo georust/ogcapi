@@ -70,39 +70,41 @@ fn envelopes(bbox: &Bbox, srid: i32) -> Vec<String> {
 }
 
 /// The condition that a feature's `datetime`, or its `start_datetime` to
-/// `end_datetime`, meets `datetime`, an open end unbounded; a feature
-/// without a time meets any.
+/// `end_datetime`, meets `datetime`, both included, an open end of either
+/// unbounded; a feature without a time meets any.
 #[cfg(feature = "features")]
 fn datetime_condition(datetime: &Datetime) -> String {
-    let instant = |datetime: &dyn std::fmt::Display| format!("CAST('{datetime}' AS timestamptz)");
+    // an instant as chrono writes it, `2026-10-30 12:00:00.5 UTC`
+    let instant = |at: &dyn std::fmt::Display| format!("CAST('{at}' AS timestamptz)");
     let (from, to) = match datetime {
-        Datetime::Datetime(_) => (instant(datetime), instant(datetime)),
+        Datetime::Datetime(at) => (instant(at), instant(at)),
         Datetime::Interval { from, to } => {
             let end = |end: &IntervalDatetime, open: &str| match end {
-                IntervalDatetime::Datetime(_) => instant(end),
+                IntervalDatetime::Datetime(at) => instant(at),
                 IntervalDatetime::Open => format!("'{open}'::timestamptz"),
             };
             (end(from, "-infinity"), end(to, "infinity"))
         }
     };
+    // the instant of a property, null where it holds none
+    let property = |name: &str| {
+        format!(
+            "(CASE WHEN pg_input_is_valid(properties->>'{name}', 'timestamptz') \
+            THEN (properties->>'{name}')::timestamptz END)"
+        )
+    };
+    let (at, start, end) = (
+        property("datetime"),
+        property("start_datetime"),
+        property("end_datetime"),
+    );
     format!(
         r"
         (
             CASE
-                WHEN (properties->'datetime') IS NOT NULL THEN (
-                    CAST(properties->>'datetime' AS timestamptz)
-                    BETWEEN {from} AND {to}
-                )
-                WHEN (
-                    (properties->'datetime') IS NULL
-                    AND (properties->'start_datetime') IS NOT NULL
-                    AND (properties->'end_datetime') IS NOT NULL
-                ) THEN (
-                    ({from}, {to}) OVERLAPS (
-                        CAST(properties->>'start_datetime' AS timestamptz),
-                        CAST(properties->>'end_datetime' AS timestamptz)
-                    )
-                )
+                WHEN {at} IS NOT NULL THEN {at} BETWEEN {from} AND {to}
+                WHEN {start} IS NOT NULL OR {end} IS NOT NULL THEN
+                    coalesce({start} <= {to}, TRUE) AND coalesce({end} >= {from}, TRUE)
                 ELSE TRUE
             END
         )

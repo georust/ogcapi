@@ -1,4 +1,3 @@
-use anyhow::Context;
 use ogcapi_types::{
     common::{Bbox, Crs, Exception},
     features::{Feature, FeatureCollection, Query},
@@ -42,10 +41,9 @@ const GEOMETRY: &str = "ST_Transform(ST_SetSRID(ST_GeomFromGeoJSON(NULLIF($1 -> 
 #[async_trait::async_trait]
 impl FeatureTransactions for Db {
     async fn create_feature(&self, feature: &Feature) -> anyhow::Result<String> {
-        let collection_id = feature
-            .collection
-            .as_ref()
-            .context("feature.collection is required")?;
+        let collection_id = feature.collection.as_ref().ok_or_else(|| {
+            Exception::new_from_status(400).detail("feature.collection is required")
+        })?;
         let table = items_table(collection_id).ok_or_else(not_found)?;
 
         let id: (String,) = sqlx::query_as(&format!(
@@ -98,7 +96,7 @@ impl FeatureTransactions for Db {
             ) t
             "
         ))
-        .bind(crs.as_srid())
+        .bind(srid(crs)?)
         .bind(id)
         .fetch_optional(&self.pool)
         .await?;
@@ -107,10 +105,14 @@ impl FeatureTransactions for Db {
     }
 
     async fn update_feature(&self, feature: &Feature) -> anyhow::Result<()> {
-        let collection_id = feature
-            .collection
-            .as_ref()
-            .context("feature.collection is required")?;
+        if feature.id.is_none() {
+            return Err(Exception::new_from_status(400)
+                .detail("feature.id is required")
+                .into());
+        }
+        let collection_id = feature.collection.as_ref().ok_or_else(|| {
+            Exception::new_from_status(400).detail("feature.collection is required")
+        })?;
         let table = items_table(collection_id).ok_or_else(not_found)?;
 
         let updated = sqlx::query(&format!(
@@ -168,7 +170,7 @@ impl FeatureTransactions for Db {
                 Bbox::Bbox2D(_) => Crs::default2d(),
                 Bbox::Bbox3D(_) => Crs::default3d(),
             });
-            let srid = bbox_crs.as_srid().context("cannot determine SRID")?;
+            let srid = srid(&bbox_crs)?;
 
             let collection = self
                 .read_collection(collection_id)
@@ -176,38 +178,14 @@ impl FeatureTransactions for Db {
                 .ok_or_else(not_found)?;
             let storage_srid = self.storage_srid(&collection).await?;
 
-            let intersection = match bbox {
-                Bbox::Bbox2D(_) => {
-                    let intersects: Vec<String> = envelopes(bbox, srid)
-                        .iter()
-                        .map(|envelope| {
-                            format!("ST_Intersects(geom, ST_Transform({envelope}, {storage_srid}))")
-                        })
-                        .collect();
-                    format!("(geom IS NULL OR {})", intersects.join(" OR "))
-                }
-                Bbox::Bbox3D(bbox) => format!(
-                    // FIXME: ensure proper height/box transformation handling
-                    r"(geom IS NULL OR ST_3DIntersects(geom, ST_Envelope(ST_Transform(ST_SetSRID(ST_MakeLine(ARRAY[
-                        ST_MakePoint({x1}, {y1}, {z1}), 
-                        ST_MakePoint({x2}, {y1}, {z1}),
-                        ST_MakePoint({x1}, {y2}, {z1}), 
-                        ST_MakePoint({x2}, {y2}, {z1}),
-                        ST_MakePoint({x1}, {y1}, {z2}), 
-                        ST_MakePoint({x2}, {y1}, {z2}),
-                        ST_MakePoint({x1}, {y2}, {z2}), 
-                        ST_MakePoint({x2}, {y2}, {z2})
-                    ]), {srid}), {storage_srid}))))",
-                    x1 = bbox[0],
-                    y1 = bbox[1],
-                    z1 = bbox[2],
-                    x2 = bbox[3],
-                    y2 = bbox[4],
-                    z2 = bbox[5],
-                ),
-            };
-
-            where_conditions.push(intersection);
+            // a 3D box by its horizontal extent
+            let intersects: Vec<String> = envelopes(bbox, srid)
+                .iter()
+                .map(|envelope| {
+                    format!("ST_Intersects(geom, ST_Transform({envelope}, {storage_srid}))")
+                })
+                .collect();
+            where_conditions.push(format!("(geom IS NULL OR {})", intersects.join(" OR ")));
         }
 
         // datetime
@@ -236,11 +214,8 @@ impl FeatureTransactions for Db {
         }
         let number_matched: (i64,) = count.fetch_one(&self.pool).await?;
 
-        // srid
-        let srid = query
-            .crs
-            .as_ref()
-            .map_or_else(|| Crs::default2d().as_srid(), Crs::as_srid);
+        // crs
+        let crs = query.crs.clone().unwrap_or_else(Crs::default2d);
 
         // fetch
         let sql = format!(
@@ -262,7 +237,7 @@ impl FeatureTransactions for Db {
                 .map_or_else(|| String::from("NULL"), |l| l.to_string()),
             query.offset.unwrap_or(0)
         );
-        let mut fetch = sqlx::query_scalar(&sql).bind(srid);
+        let mut fetch = sqlx::query_scalar(&sql).bind(srid(&crs)?);
         for (k, v) in &kv {
             fetch = fetch.bind(k.as_str()).bind(v.as_str());
         }
@@ -274,6 +249,15 @@ impl FeatureTransactions for Db {
 
         Ok(fc)
     }
+}
+
+/// The SRID of `crs`; a system without one is refused (400).
+fn srid(crs: &Crs) -> anyhow::Result<i32> {
+    crs.as_srid().ok_or_else(|| {
+        Exception::new_from_status(400)
+            .detail(format!("{crs} has no SRID here"))
+            .into()
+    })
 }
 
 /// A write's error, a refusal (409) of a feature whose id another has.

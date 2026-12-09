@@ -37,23 +37,18 @@ impl EdrQuerier for Db {
         geometry_type.retain(|c| !c.is_whitespace());
         let has_zm = geometry_type.ends_with('Z') || geometry_type.ends_with('M');
 
-        let srid: i32 = query
-            .crs
-            .as_ref()
-            .map_or_else(
-                || {
-                    if has_zm
-                        || (matches!(query_type, QueryType::Cube)
-                            && query.coords.split(',').count() == 6)
-                    {
-                        Crs::default3d().as_srid()
-                    } else {
-                        Crs::default2d().as_srid()
-                    }
-                },
-                Crs::as_srid,
-            )
-            .context("cannot determine SRID")?;
+        let crs = query.crs.clone().unwrap_or_else(|| {
+            if has_zm
+                || (matches!(query_type, QueryType::Cube) && query.coords.split(',').count() == 6)
+            {
+                Crs::default3d()
+            } else {
+                Crs::default2d()
+            }
+        });
+        let srid = crs.as_srid().ok_or_else(|| {
+            Exception::new_from_status(400).detail(format!("{crs} has no SRID here"))
+        })?;
 
         // `$1` is the response's SRID, `$2` the coordinates as WKT where a
         // query has them, then the parameters' names

@@ -57,7 +57,7 @@ impl fmt::Display for IntervalDatetime {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             IntervalDatetime::Datetime(d) => {
-                write!(f, "{}", d.to_rfc3339_opts(SecondsFormat::Secs, true))
+                write!(f, "{}", d.to_rfc3339_opts(SecondsFormat::AutoSi, true))
             }
             IntervalDatetime::Open => write!(f, ".."),
         }
@@ -68,7 +68,11 @@ impl fmt::Display for Datetime {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Datetime::Datetime(datetime) => {
-                write!(f, "{}", datetime.to_rfc3339_opts(SecondsFormat::Secs, true))
+                write!(
+                    f,
+                    "{}",
+                    datetime.to_rfc3339_opts(SecondsFormat::AutoSi, true)
+                )
             }
             Datetime::Interval { from, to } => write!(f, "{from}/{to}"),
         }

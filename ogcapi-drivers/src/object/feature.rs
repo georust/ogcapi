@@ -1,4 +1,3 @@
-use anyhow::Context;
 use chrono::{DateTime, Utc};
 use futures::{StreamExt as _, TryStreamExt as _};
 use object_store::{ObjectStoreExt as _, PutMode, path::Path};
@@ -24,10 +23,9 @@ use super::{
 #[async_trait::async_trait]
 impl FeatureTransactions for ObjectDriver {
     async fn create_feature(&self, feature: &Feature) -> anyhow::Result<String> {
-        let collection = feature
-            .collection
-            .as_deref()
-            .context("feature.collection is required")?;
+        let collection = feature.collection.as_deref().ok_or_else(|| {
+            Exception::new_from_status(400).detail("feature.collection is required")
+        })?;
         self.collection_required(collection).await?;
 
         let mut feature = feature.clone();
@@ -64,14 +62,13 @@ impl FeatureTransactions for ObjectDriver {
     }
 
     async fn update_feature(&self, feature: &Feature) -> anyhow::Result<()> {
-        let collection = feature
-            .collection
-            .as_deref()
-            .context("feature.collection is required")?;
+        let collection = feature.collection.as_deref().ok_or_else(|| {
+            Exception::new_from_status(400).detail("feature.collection is required")
+        })?;
         let id = feature
             .id
             .as_ref()
-            .context("feature.id is required")?
+            .ok_or_else(|| Exception::new_from_status(400).detail("feature.id is required"))?
             .to_string();
         let location = feature_path(collection, &id).ok_or_else(not_found)?;
         if !self.exists(&location).await? {

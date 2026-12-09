@@ -21,7 +21,7 @@ use ogcapi_types::{
 use crate::{
     AppState, Error, Result,
     extractors::{Qs, RemoteUrl},
-    util::neighbours,
+    util::{neighbours, url_plus_segments},
 };
 
 /// Search STAC items with simple filtering.
@@ -175,17 +175,24 @@ pub(crate) async fn search(
             .collection
             .as_ref()
             .context("Feature should have collection")?;
+        let id = feature
+            .id
+            .as_ref()
+            .context("Feature should have id")?
+            .to_string();
+        let root = url.join(".")?;
         feature.links.insert_or_update(&[
             Link::new(
-                url.join(&format!(
-                    "collections/{collection}/items/{}",
-                    feature.id.as_ref().context("Feature should have id")?
-                ))?,
+                url_plus_segments(root.clone(), &["collections", collection, "items", &id])?,
                 SELF,
             )
             .mediatype(GEO_JSON),
-            Link::new(url.join(".")?, ROOT).mediatype(JSON),
-            Link::new(url.join(&format!("collections/{collection}"))?, COLLECTION).mediatype(JSON),
+            Link::new(&root, ROOT).mediatype(JSON),
+            Link::new(
+                url_plus_segments(root.clone(), &["collections", collection])?,
+                COLLECTION,
+            )
+            .mediatype(JSON),
         ]);
     }
 

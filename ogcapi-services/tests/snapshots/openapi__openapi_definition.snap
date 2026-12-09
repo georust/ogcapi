@@ -4441,9 +4441,10 @@ expression: api
             "name": "filter-lang",
             "required": false,
             "schema": {
+              "description": "The language of a filter (Part 3).",
               "enum": [
-                "cql-text",
-                "cql-json"
+                "cql2-text",
+                "cql2-json"
               ],
               "type": "string"
             }
@@ -4551,6 +4552,20 @@ expression: api
                 }
               }
             }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": 404,
+                  "type": "https://httpwg.org/specs/rfc9110.html#status.404"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Exception"
+                }
+              }
+            },
+            "description": "The collection does not exist."
           },
           "409": {
             "content": {
@@ -4680,6 +4695,15 @@ expression: api
             "in": "path",
             "name": "featureId",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The coordinate reference system of the geometry in the response\n(Part 2, /req/crs/fc-crs-definition).",
+            "in": "query",
+            "name": "crs",
+            "required": false,
             "schema": {
               "type": "string"
             }

@@ -1,4 +1,3 @@
-use anyhow::Context;
 use sqlx::types::Json;
 
 use ogcapi_types::common::{Collection, Collections, Crs, Exception, Query};
@@ -55,7 +54,10 @@ impl CollectionTransactions for Db {
             .storage_crs
             .as_ref()
             .map_or_else(|| Crs::default2d().as_srid(), Crs::as_srid)
-            .context("cannot determine SRID")?;
+            .ok_or_else(|| {
+                Exception::new_from_status(400)
+                    .detail("the collection's storage system has no SRID")
+            })?;
 
         let table = items_table(&collection.id).ok_or_else(|| {
             Exception::new_from_status(400).detail(

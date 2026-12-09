@@ -1,3 +1,5 @@
+#[cfg(feature = "features")]
+use axum::http::HeaderName;
 use tracing::error;
 use url::Url;
 
@@ -16,7 +18,7 @@ pub(crate) fn url_plus_segments(mut url: Url, segments: &[&str]) -> anyhow::Resu
 
 /// `url` with its last `remove` segments replaced by `segments`, as
 /// [`url_plus_segments`] adds them.
-#[cfg(any(feature = "edr", feature = "processes"))]
+#[cfg(any(feature = "edr", feature = "features", feature = "processes"))]
 pub(crate) fn url_replace_segments(
     mut url: Url,
     remove: usize,
@@ -72,3 +74,8 @@ pub fn write_lock<T>(lock: &std::sync::RwLock<T>) -> std::sync::RwLockWriteGuard
         }
     }
 }
+
+/// The header of the coordinate reference system of a body (Part 2,
+/// /req/crs/ogc-crs-header).
+#[cfg(feature = "features")]
+pub(crate) const CONTENT_CRS: HeaderName = HeaderName::from_static("content-crs");

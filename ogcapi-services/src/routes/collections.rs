@@ -314,7 +314,15 @@ async fn collections(
         Link::new(url.join(".")?, ROOT).mediatype(JSON),
     ];
 
-    collections.crs = vec![Crs::default2d(), Crs::from_epsg(3857)];
+    // the systems of the collections listed, each once (Part 2,
+    // /req/crs/crs-global-list)
+    let mut crs: Vec<Crs> = Vec::new();
+    for system in collections.collections.iter().flat_map(|c| &c.crs) {
+        if !crs.contains(system) {
+            crs.push(system.clone());
+        }
+    }
+    collections.crs = crs;
 
     Ok(Json(collections))
 }

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_with::DisplayFromStr;
@@ -6,7 +6,7 @@ use serde_with::DisplayFromStr;
 use crate::common::{Bbox, Crs, Datetime};
 
 #[serde_with::serde_as]
-#[derive(Serialize, Deserialize, Debug, Default)]
+#[derive(Serialize, Deserialize, Debug, Default, Clone)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::IntoParams))]
 #[serde(rename_all = "kebab-case")]
 pub struct Query {
@@ -102,14 +102,29 @@ pub struct Query {
     pub filter_crs: Option<Crs>,
     /// Parameters for filtering on feature properties
     #[serde(default, flatten)]
-    pub additional_parameters: HashMap<String, String>,
+    pub additional_parameters: BTreeMap<String, String>,
 }
 
-#[derive(Serialize, Deserialize, Default, Debug)]
+/// The language of a filter (Part 3).
+#[derive(Serialize, Deserialize, Default, Debug, Clone, Copy)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(rename_all = "kebab-case")]
 pub enum FilterLang {
     #[default]
-    CqlText,
-    CqlJson,
+    #[serde(rename = "cql2-text")]
+    Cql2Text,
+    #[serde(rename = "cql2-json")]
+    Cql2Json,
+}
+
+/// The parameters of a feature, any other refused (Part 1,
+/// /req/core/query-param-unknown).
+#[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::IntoParams), into_params(parameter_in = Query))]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct ItemQuery {
+    /// The coordinate reference system of the geometry in the response
+    /// (Part 2, /req/crs/fc-crs-definition).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "utoipa", param(value_type = String))]
+    pub crs: Option<Crs>,
 }
