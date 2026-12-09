@@ -13,7 +13,7 @@ mod style;
 #[cfg(feature = "tiles")]
 mod tile;
 
-#[cfg(any(feature = "features", feature = "edr"))]
+#[cfg(any(feature = "features", feature = "edr", feature = "tiles"))]
 use anyhow::Context;
 use sqlx::{
     Postgres,
@@ -24,7 +24,7 @@ use url::Url;
 
 #[cfg(any(feature = "features", feature = "edr"))]
 use ogcapi_types::common::Bbox;
-#[cfg(any(feature = "features", feature = "edr"))]
+#[cfg(any(feature = "features", feature = "edr", feature = "tiles"))]
 use ogcapi_types::common::Collection;
 #[cfg(feature = "features")]
 use ogcapi_types::common::{Datetime, IntervalDatetime};
@@ -117,7 +117,7 @@ fn datetime_condition(datetime: &Datetime) -> String {
 impl Db {
     /// The SRID of a collection's geometries: its `storageCrs`'s, else its
     /// column's.
-    #[cfg(any(feature = "features", feature = "edr"))]
+    #[cfg(any(feature = "features", feature = "edr", feature = "tiles"))]
     async fn storage_srid(&self, collection: &Collection) -> anyhow::Result<i32> {
         match &collection.storage_crs {
             Some(crs) => crs.as_srid().context("cannot determine SRID"),

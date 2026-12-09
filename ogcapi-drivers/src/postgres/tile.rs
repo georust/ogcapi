@@ -1,7 +1,6 @@
-use anyhow::Context;
-use ogcapi_types::{common::Exception, tiles::TileMatrixSet};
+use ogcapi_types::tiles::TileMatrixSet;
 
-use crate::{CollectionTransactions, TileTransactions};
+use crate::{CollectionTransactions, TileTransactions, not_found};
 
 use super::{Db, items_table};
 
@@ -15,6 +14,8 @@ impl TileTransactions for Db {
         row: u32,
         col: u32,
     ) -> anyhow::Result<Vec<u8>> {
+        let zoom: i32 = matrix.parse().map_err(|_| not_found())?;
+
         let mut sql: Vec<String> = Vec::new();
 
         for collection_id in collections {
@@ -23,15 +24,7 @@ impl TileTransactions for Db {
                 continue;
             };
             if let Some(collection) = self.read_collection(collection_id).await? {
-                let storage_srid = match collection.storage_crs.map(|crs| crs.as_srid()) {
-                    Some(srid) => srid.context("cannot determine SRID")?,
-                    None => {
-                        sqlx::query_scalar("SELECT Find_SRID('items', $1, 'geom')")
-                            .bind(collection_id)
-                            .fetch_one(&self.pool)
-                            .await?
-                    }
-                };
+                let storage_srid = self.storage_srid(&collection).await?;
 
                 sql.push(format!(
                     r"
@@ -49,12 +42,17 @@ impl TileTransactions for Db {
             }
         }
 
+        // a tile of no collection selected is blank, one of collections none of
+        // which exists none
+        if collections.is_empty() {
+            return Ok(Vec::new());
+        }
         if sql.is_empty() {
-            return Err(Exception::new_from_status(404).into());
+            return Err(not_found());
         }
 
         let tiles: Vec<Vec<u8>> = sqlx::query_scalar(&sql.join(" UNION ALL "))
-            .bind(matrix.parse::<i32>()?)
+            .bind(zoom)
             .bind(row.cast_signed())
             .bind(col.cast_signed())
             .fetch_all(&self.pool)

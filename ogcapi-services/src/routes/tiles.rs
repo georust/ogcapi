@@ -1,12 +1,13 @@
-use std::sync::{Arc, OnceLock};
+use std::sync::LazyLock;
 
 use anyhow::Context;
 use axum::{
     Json,
     extract::{Path, State},
-    http::HeaderMap,
+    http::{HeaderMap, header::CONTENT_TYPE},
+    response::{IntoResponse, Response},
 };
-use dashmap::DashMap;
+use url::Url;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use ogcapi_types::{
@@ -22,7 +23,7 @@ use ogcapi_types::{
 };
 
 use crate::{
-    AppState, Result,
+    AppState, Error, Result,
     extractors::{Qs, RemoteUrl},
     util::write_lock,
 };
@@ -42,9 +43,17 @@ const CONFORMANCE: [&str; 7] = [
     // "http://www.opengis.net/spec/ogcapi-tiles-1/1.0/conf/netcdf",
 ];
 
-const WEB_MERCARTOR_QUAD: &[u8; 8744] = include_bytes!("../../assets/tms/WebMercartorQuad.json");
+const WEB_MERCARTOR_QUAD: &[u8] = include_bytes!("../../assets/tms/WebMercartorQuad.json");
 
-static TMS: OnceLock<Arc<DashMap<TileMatrixSetId, TileMatrixSet>>> = OnceLock::new();
+/// The tile matrix sets served, in the order they are listed.
+static TMS: LazyLock<[TileMatrixSet; 1]> = LazyLock::new(|| {
+    [WEB_MERCARTOR_QUAD].map(|definition| serde_json::from_slice(definition).expect("parse tms"))
+});
+
+/// The tile matrix set `id`, if it is served.
+fn served(id: &TileMatrixSetId) -> Option<&'static TileMatrixSet> {
+    TMS.iter().find(|tms| tms.id == *id)
+}
 
 /// Retrieve the list of available tiling schemes (tile matrix sets)
 #[utoipa::path(get, path = "/tileMatrixSets", tag = "Tiling Schemes",
@@ -61,22 +70,18 @@ static TMS: OnceLock<Arc<DashMap<TileMatrixSetId, TileMatrixSet>>> = OnceLock::n
     )
 )]
 async fn tile_matrix_sets(RemoteUrl(url): RemoteUrl) -> Result<Json<TileMatrixSets>> {
-    let registry = TMS.get().expect("TMS cell to be initialized");
-
-    let tile_matrix_sets = registry
+    let tile_matrix_sets = TMS
         .iter()
         .map(|tms| {
-            let path = format!("tileMatrixSets/{}", tms.id);
-            let url = url.join(&path).expect("failed to parse url");
-            let link = Link::new(url, TILING_SCHEME);
-            TileMatrixSetItem {
+            let url = url.join(&format!("tileMatrixSets/{}", tms.id))?;
+            Ok(TileMatrixSetItem {
                 id: Some(tms.id.clone()),
                 title: tms.title.clone(),
-                links: vec![link],
+                links: vec![Link::new(url, TILING_SCHEME)],
                 ..Default::default()
-            }
+            })
         })
-        .collect();
+        .collect::<Result<_>>()?;
 
     Ok(Json(TileMatrixSets { tile_matrix_sets }))
 }
@@ -107,31 +112,11 @@ async fn tile_matrix_sets(RemoteUrl(url): RemoteUrl) -> Result<Json<TileMatrixSe
     )
 )]
 async fn tile_matrix_set(Path(id): Path<TileMatrixSetId>) -> Result<Json<TileMatrixSet>> {
-    let registry = TMS.get().expect("TMS cell to be inizialized");
-
-    if let Some(tms) = registry.get(&id) {
-        Ok(Json(tms.to_owned()))
-    } else {
-        // fetch online
-        let url = format!(
-            "https://raw.githubusercontent.com/opengeospatial/2D-Tile-Matrix-Set/master/registry/json/{id}.json"
-        );
-        match reqwest::get(url).await {
-            Ok(r) => match r.json::<TileMatrixSet>().await {
-                Ok(tms) => {
-                    // registry.insert(tms.id.to_owned(), tms);
-                    Ok(Json(tms.clone()))
-                }
-                Err(e) => Err(Exception::new_from_status(500).detail(e.to_string()).into()),
-            },
-            Err(e) => {
-                let status = e.status().map_or(500, |s| s.as_u16());
-                Err(Exception::new_from_status(status)
-                    .detail(e.to_string())
-                    .into())
-            }
-        }
-    }
+    served(&id).map(|tms| Json(tms.to_owned())).ok_or_else(|| {
+        Exception::new_from_status(404)
+            .detail(format!("no tile matrix set `{id}` here"))
+            .into()
+    })
 }
 
 /// Retrieve a list of available vector tilesets for the dataset
@@ -149,24 +134,21 @@ async fn tile_matrix_set(Path(id): Path<TileMatrixSetId>) -> Result<Json<TileMat
     )
 )]
 async fn tiles(RemoteUrl(url): RemoteUrl) -> Result<Json<TileSets>> {
-    let registry = TMS.get().expect("TMS cell to be inizialized");
-
     let mut tilesets = Vec::new();
-    for tms in registry.iter() {
+    for tms in TMS.iter() {
         let tms_path = format!("tileMatrixSets/{}", tms.id);
-        let tms_url = url.join(&tms_path).expect("failed to parse url");
+        let tms_url = url.join(&tms_path)?;
         let tms_link = Link::new(tms_url, TILING_SCHEME)
             .title("Tiling scheme definition")
             .mediatype(JSON);
 
         let self_path = format!("tiles/{}", tms.id);
-        let self_url = url.join(&self_path).expect("failed to parse url");
+        let self_url = url.join(&self_path)?;
         let self_link = Link::new(self_url, SELF)
             .title("Tileset definition")
             .mediatype(JSON);
 
-        let tiles_path = format!("tiles/{}/{{tileMatrix}}/{{tileRow}}/{{tileCol}}", tms.id);
-        let tiles_url = url.join(&tiles_path).expect("failed to parse url");
+        let tiles_url = tiles_template(&url.join(&format!("tiles/{}", tms.id))?);
         let tiles_link = Link::new(tiles_url, ITEM).mediatype(MVT).templated(true);
 
         let tileset = TileSetItem {
@@ -216,24 +198,21 @@ async fn tiles_tile_set(
     let mut headers = HeaderMap::new();
 
     // tms
-    let registry = TMS.get().expect("TMS cell to be inizialized");
-
-    let Some(tms) = registry.get(&tms_id) else {
+    let Some(tms) = served(&tms_id) else {
         return Err(Exception::new_from_status(404)
             .detail(format!("Tile matrix set `{tms_id}` not found"))
             .into());
     };
 
     let tms_path = format!("../tileMatrixSets/{tms_id}");
-    let tms_url = url.join(&tms_path).expect("failed to parse url");
+    let tms_url = url.join(&tms_path)?;
 
     // links
     let self_link = Link::new(url.clone(), SELF).mediatype(JSON);
 
     let tms_link = Link::new(tms_url.clone(), TILING_SCHEME).mediatype(JSON);
 
-    let tiles_path = format!("{tms_id}/{{tileMatrix}}/{{tileRow}}/{{tileCol}}");
-    let tiles_url = url.join(&tiles_path).expect("failed to parse url");
+    let tiles_url = tiles_template(&url.join(&tms_id.to_string())?);
     headers.insert(
         "Link-Template",
         format!("<{tiles_url}>; rel=\"{ITEM}\"; type=\"{MVT}\"; var-base=\"./vars/\"")
@@ -242,30 +221,11 @@ async fn tiles_tile_set(
     );
     let tiles_link = Link::new(tiles_url, ITEM).mediatype(MVT).templated(true);
 
-    // tileset
-    let tile_set = TileSet {
-        title: Some(tms_id.to_string()),
-        description: Default::default(),
-        keywords: Default::default(),
-        data_type: DataType::Vector,
-        tile_matrix_set_uri: tms.uri.clone(),
-        tile_matrix_set_limits: Default::default(),
-        crs: tms.crs.clone(),
-        epoch: Default::default(),
-        links: vec![self_link, tms_link, tiles_link],
-        layers: Default::default(),
-        bounding_box: Default::default(),
-        style: Default::default(),
-        center_point: Default::default(),
-        attribution: Default::default(),
-        license: Default::default(),
-        access_constraints: Default::default(),
-        version: Default::default(),
-        created: Default::default(),
-        updated: Default::default(),
-        point_of_contact: Default::default(),
-        media_types: Default::default(),
-    };
+    let tile_set = tile_set(
+        tms_id.to_string(),
+        tms,
+        vec![self_link, tms_link, tiles_link],
+    );
 
     Ok((headers, Json(tile_set)))
 }
@@ -294,10 +254,10 @@ async fn tiles_tile(
     Path(params): Path<TileParams>,
     Qs(query): Qs<TileQuery>,
     State(state): State<AppState>,
-) -> Result<Vec<u8>> {
+) -> Result<impl IntoResponse> {
     // tile matrix set
     let tms_id = &params.tile_matrix_set_id;
-    let Some(tms) = TMS.get().and_then(|tms| tms.get(tms_id)) else {
+    let Some(tms) = served(tms_id) else {
         return Err(Exception::new_from_status(404)
             .detail(format!("Tile matrix set `{tms_id}` not found"))
             .into());
@@ -328,14 +288,14 @@ async fn tiles_tile(
         .tiles
         .tile(
             &query.collections,
-            &tms,
+            tms,
             &params.tile_matrix,
             params.tile_row,
             params.tile_col,
         )
         .await?;
 
-    Ok(tiles)
+    Ok(([(CONTENT_TYPE, MVT)], tiles))
 }
 
 /// Retrieve a list of available vector tilesets for the collection
@@ -350,33 +310,42 @@ async fn tiles_tile(
             body = TileSets
         ),
         (
+            status = 404, description = "The collection does not exist.",
+            body = Exception, example = json!(Exception::new_from_status(404))
+        ),
+        (
             status = 500, description = "A server error occurred.", 
             body = Exception, example = json!(Exception::new_from_status(500))
         )
     )
 )]
 async fn collection_tiles(
+    State(state): State<AppState>,
     RemoteUrl(url): RemoteUrl,
     Path(collection_id): Path<String>,
 ) -> Result<Json<TileSets>> {
-    let registry = TMS.get().expect("TMS cell to be inizialized");
+    state
+        .drivers
+        .collections
+        .read_collection(&collection_id)
+        .await?
+        .ok_or(Error::NotFound)?;
 
     let mut tilesets = Vec::new();
-    for tms in registry.iter() {
+    for tms in TMS.iter() {
         let tms_path = format!("../../tileMatrixSets/{}", tms.id);
-        let tms_url = url.join(&tms_path).expect("failed to parse url");
+        let tms_url = url.join(&tms_path)?;
         let tms_link = Link::new(tms_url, TILING_SCHEME)
             .title("Tiling scheme definition")
             .mediatype(JSON);
 
         let tileset_path = format!("tiles/{}", tms.id);
-        let tileset_url = url.join(&tileset_path).expect("failed to parse url");
+        let tileset_url = url.join(&tileset_path)?;
         let tileset_link = Link::new(tileset_url, SELF)
             .title("Tileset definition")
             .mediatype(JSON);
 
-        let tiles_path = format!("tiles/{}/{{tileMatrix}}/{{tileRow}}/{{tileCol}}", tms.id);
-        let tiles_url = url.join(&tiles_path).expect("failed to parse url");
+        let tiles_url = tiles_template(&url.join(&format!("tiles/{}", tms.id))?);
         let tiles_link = Link::new(tiles_url, ITEM).mediatype(MVT).templated(true);
 
         let tileset = TileSetItem {
@@ -421,34 +390,36 @@ async fn collection_tiles(
     )
 )]
 async fn collection_tile_set(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     RemoteUrl(url): RemoteUrl,
     Path((collection_id, tms_id)): Path<(String, TileMatrixSetId)>,
 ) -> Result<(HeaderMap, Json<TileSet>)> {
     let mut headers = HeaderMap::new();
 
-    // tms
-    let registry = TMS.get().expect("TMS cell to be inizialized");
+    state
+        .drivers
+        .collections
+        .read_collection(&collection_id)
+        .await?
+        .ok_or(Error::NotFound)?;
 
-    let Some(tms) = registry.get(&tms_id) else {
+    // tms
+    let Some(tms) = served(&tms_id) else {
         return Err(Exception::new_from_status(404)
             .detail(format!("Tile matrix set `{tms_id}` not found"))
             .into());
     };
 
     let tms_path = format!("../../../tileMatrixSets/{tms_id}");
-    let tms_url = url.join(&tms_path).expect("failed to parse url");
+    let tms_url = url.join(&tms_path)?;
 
     // links
-    let self_url = url.join(&tms_id.to_string()).expect("failed to parse url");
-    let self_link = Link::new(self_url, SELF).mediatype(JSON);
+    let self_url = url.join(&tms_id.to_string())?;
+    let self_link = Link::new(&self_url, SELF).mediatype(JSON);
 
     let tms_link = Link::new(tms_url.clone(), TILING_SCHEME).mediatype(JSON);
 
-    let tiles_path = format!(
-        "/collections/{collection_id}/tiles/{tms_id}/{{tileMatrix}}/{{tileRow}}/{{tileCol}}"
-    );
-    let tiles_url = url.join(&tiles_path).expect("failed to parse url");
+    let tiles_url = tiles_template(&self_url);
     headers.insert(
         "Link-Template",
         format!("<{tiles_url}>; rel=\"{ITEM}\"; type=\"{MVT}\"; var-base=\"./vars/\"")
@@ -457,30 +428,7 @@ async fn collection_tile_set(
     );
     let tiles_link = Link::new(tiles_url, ITEM).mediatype(MVT).templated(true);
 
-    // tileset
-    let tile_set = TileSet {
-        title: Some(collection_id.clone()),
-        description: Default::default(),
-        keywords: Default::default(),
-        data_type: DataType::Vector,
-        tile_matrix_set_uri: tms.uri.clone(),
-        tile_matrix_set_limits: Default::default(),
-        crs: tms.crs.clone(),
-        epoch: Default::default(),
-        links: vec![self_link, tms_link, tiles_link],
-        layers: Default::default(),
-        bounding_box: Default::default(),
-        style: Default::default(),
-        center_point: Default::default(),
-        attribution: Default::default(),
-        license: Default::default(),
-        access_constraints: Default::default(),
-        version: Default::default(),
-        created: Default::default(),
-        updated: Default::default(),
-        point_of_contact: Default::default(),
-        media_types: Default::default(),
-    };
+    let tile_set = tile_set(collection_id, tms, vec![self_link, tms_link, tiles_link]);
 
     Ok((headers, Json(tile_set)))
 }
@@ -509,10 +457,10 @@ async fn collection_tile(
     Path(params): Path<CollectionTileParams>,
     Qs(mut query): Qs<TileQuery>,
     State(state): State<AppState>,
-) -> Result<Vec<u8>> {
+) -> Result<Response> {
     // tile matrix set
     let tms_id = &params.tile_params.tile_matrix_set_id;
-    let Some(tms) = TMS.get().and_then(|tms| tms.get(tms_id)) else {
+    let Some(tms) = served(tms_id) else {
         return Err(Exception::new_from_status(404)
             .detail(format!("Tile matrix set `{tms_id}` not found"))
             .into());
@@ -552,14 +500,47 @@ async fn collection_tile(
         .tiles
         .tile(
             &collections,
-            &tms,
+            tms,
             &params.tile_params.tile_matrix,
             params.tile_params.tile_row,
             params.tile_params.tile_col,
         )
         .await?;
 
-    Ok(tiles)
+    Ok(([(CONTENT_TYPE, MVT)], tiles).into_response())
+}
+
+/// The URI template of the tiles of the tileset at `tileset`. It keeps its
+/// braces, which `Url::join` would encode.
+fn tiles_template(tileset: &Url) -> String {
+    format!("{tileset}/{{tileMatrix}}/{{tileRow}}/{{tileCol}}")
+}
+
+/// The vector tileset `title` in `tms`, with `links`.
+fn tile_set(title: String, tms: &TileMatrixSet, links: Vec<Link>) -> TileSet {
+    TileSet {
+        title: Some(title),
+        description: Default::default(),
+        keywords: Default::default(),
+        data_type: DataType::Vector,
+        tile_matrix_set_uri: tms.uri.clone(),
+        tile_matrix_set_limits: Default::default(),
+        crs: tms.crs.clone(),
+        epoch: Default::default(),
+        links,
+        layers: Default::default(),
+        bounding_box: Default::default(),
+        style: Default::default(),
+        center_point: Default::default(),
+        attribution: Default::default(),
+        license: Default::default(),
+        access_constraints: Default::default(),
+        version: Default::default(),
+        created: Default::default(),
+        updated: Default::default(),
+        point_of_contact: Default::default(),
+        media_types: Default::default(),
+    }
 }
 
 pub(crate) fn router(state: &AppState) -> OpenApiRouter<AppState> {
@@ -569,15 +550,6 @@ pub(crate) fn router(state: &AppState) -> OpenApiRouter<AppState> {
         .mediatype(JSON)]);
 
     write_lock(&state.conformance).extend(&CONFORMANCE);
-
-    // Setup tile matrix sets, once for every service
-    TMS.get_or_init(|| {
-        let tms_map = DashMap::new();
-        let web_mercartor_quad: TileMatrixSet =
-            serde_json::from_slice(WEB_MERCARTOR_QUAD).expect("parse tms");
-        tms_map.insert(web_mercartor_quad.id.clone(), web_mercartor_quad);
-        Arc::new(tms_map)
-    });
 
     OpenApiRouter::new()
         .routes(routes!(tile_matrix_sets))
