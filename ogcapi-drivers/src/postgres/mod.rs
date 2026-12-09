@@ -23,9 +23,11 @@ use sqlx::{
 use url::Url;
 
 #[cfg(any(feature = "features", feature = "edr"))]
+use ogcapi_types::common::Bbox;
+#[cfg(any(feature = "features", feature = "edr"))]
 use ogcapi_types::common::Collection;
 #[cfg(feature = "features")]
-use ogcapi_types::common::{Bbox, Datetime, IntervalDatetime};
+use ogcapi_types::common::{Datetime, IntervalDatetime};
 
 #[derive(Debug, Clone)]
 pub struct Db {
@@ -54,7 +56,7 @@ fn items_table(collection_id: &str) -> Option<String> {
 /// The envelopes of a box's horizontal extent in `srid`: two for longitudes
 /// across the antimeridian (its west east of its east) where `srid` is
 /// geographic (4326, 4979).
-#[cfg(feature = "features")]
+#[cfg(any(feature = "features", feature = "edr"))]
 fn envelopes(bbox: &Bbox, srid: i32) -> Vec<String> {
     let [west, south, east, north] = match *bbox {
         Bbox::Bbox2D(bbox) => bbox,

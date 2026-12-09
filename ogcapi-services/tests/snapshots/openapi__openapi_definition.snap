@@ -413,18 +413,21 @@ expression: api
       "Contact": {
         "properties": {
           "address": {
+            "description": "Address of service provider",
             "type": [
               "string",
               "null"
             ]
           },
           "city": {
+            "description": "City of service provider",
             "type": [
               "string",
               "null"
             ]
           },
           "country": {
+            "description": "Country of service provider",
             "type": [
               "string",
               "null"
@@ -445,12 +448,14 @@ expression: api
             ]
           },
           "hours": {
+            "description": "Hours of service",
             "type": [
               "string",
               "null"
             ]
           },
-          "insructions": {
+          "instructions": {
+            "description": "Instructions on how to contact the service provider",
             "type": [
               "string",
               "null"
@@ -464,12 +469,14 @@ expression: api
             ]
           },
           "postalCode": {
+            "description": "Postal code of service provider",
             "type": [
               "string",
               "null"
             ]
           },
           "stateorprovince": {
+            "description": "State or province of service provider",
             "type": [
               "string",
               "null"
