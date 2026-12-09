@@ -148,12 +148,11 @@ impl ObjectDriver {
 /// in CRS84 alone, the one system its features are stored and answered in.
 fn stored(collection: &Collection) -> Collection {
     let catalog = |rel: &str| Link::new("../catalog.json", rel).mediatype(JSON);
-    Collection {
-        links: stored_links(&collection.links, [catalog(ROOT), catalog(PARENT)]),
-        crs: vec![Crs::default2d()],
-        storage_crs: Some(Crs::default2d()),
-        ..collection.clone()
-    }
+    let mut stored = collection.clone();
+    stored.links = stored_links(&collection.links, [catalog(ROOT), catalog(PARENT)]);
+    stored.crs = vec![Crs::default2d()];
+    stored.storage_crs = Some(Crs::default2d());
+    stored
 }
 
 /// `id` as a segment of a relative reference's path, percent-encoded where

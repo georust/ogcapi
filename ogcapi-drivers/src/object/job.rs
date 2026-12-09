@@ -8,10 +8,10 @@ use uuid::Uuid;
 
 use ogcapi_types::{
     common::{Exception, Link},
-    processes::{ExecuteResults, Response, StatusCode, StatusInfo},
+    processes::{Response, StatusCode, StatusInfo},
 };
 
-use crate::{JobHandler, ProcessResult};
+use crate::{JobHandler, JobOutcome, ProcessResult};
 
 use super::{ObjectDriver, invalid_id, segment};
 
@@ -74,7 +74,11 @@ impl JobHandler for ObjectDriver {
     async fn update(&self, job: &StatusInfo) -> anyhow::Result<()> {
         let mut job = job.clone();
         job.updated = Some(Utc::now());
-        self.write_status(&job).await
+        let _writes = self.writes.lock().await;
+        if self.active(&job.job_id).await? {
+            self.put_status(&job).await?;
+        }
+        Ok(())
     }
 
     async fn status_list(&self, offset: usize, limit: usize) -> anyhow::Result<Vec<StatusInfo>> {
@@ -106,14 +110,18 @@ impl JobHandler for ObjectDriver {
         status: &StatusCode,
         message: Option<String>,
         links: Vec<Link>,
-        results: Option<ExecuteResults>,
+        outcome: Option<JobOutcome>,
     ) -> anyhow::Result<()> {
+        let _writes = self.writes.lock().await;
+        if !self.active(job_id).await? {
+            return Ok(());
+        }
         let mut job = self.status(job_id).await?.ok_or_else(no_such_job)?;
 
-        if let Some(results) = results {
+        if let Some(outcome) = outcome {
             let location = job_path(job_id, "results.json").ok_or_else(no_such_job)?;
             self.store
-                .put(&location, serde_json::to_vec(&results)?.into())
+                .put(&location, serde_json::to_vec(&outcome)?.into())
                 .await?;
         }
 
@@ -124,7 +132,7 @@ impl JobHandler for ObjectDriver {
         job.finished = Some(now);
         job.updated = Some(now);
         job.progress = Some(100);
-        self.write_status(&job).await
+        self.put_status(&job).await
     }
 
     async fn dismiss(&self, id: &str) -> anyhow::Result<Option<StatusInfo>> {
@@ -173,7 +181,7 @@ impl JobHandler for ObjectDriver {
         let Some(response_mode) = self.read::<Response>(&response).await? else {
             return Ok(ProcessResult::NoSuchJob);
         };
-        Ok(match self.read::<ExecuteResults>(&results).await? {
+        Ok(match self.read::<JobOutcome>(&results).await? {
             None => ProcessResult::NotReady,
             Some(results) => ProcessResult::Results {
                 results,
@@ -184,13 +192,20 @@ impl JobHandler for ObjectDriver {
 }
 
 impl ObjectDriver {
-    /// Write the status of a job registered, a refusal of one that isn't.
-    async fn write_status(&self, job: &StatusInfo) -> anyhow::Result<()> {
+    /// Whether the job `id` is accepted or running, which a job dismissed
+    /// meanwhile isn't; a refusal of one that isn't registered. Asked under
+    /// the lock of the writes, as a dismissal writes.
+    async fn active(&self, id: &str) -> anyhow::Result<bool> {
+        let job = self.status(id).await?.ok_or_else(no_such_job)?;
+        Ok(matches!(
+            job.status,
+            StatusCode::Accepted | StatusCode::Running
+        ))
+    }
+
+    /// Write the status of a job.
+    async fn put_status(&self, job: &StatusInfo) -> anyhow::Result<()> {
         let status = job_path(&job.job_id, "status.json").ok_or_else(no_such_job)?;
-        let _writes = self.writes.lock().await;
-        if !self.exists(&status).await? {
-            return Err(no_such_job());
-        }
         self.store
             .put(&status, serde_json::to_vec(job)?.into())
             .await?;
@@ -200,11 +215,12 @@ impl ObjectDriver {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use ogcapi_types::{
+        common::Exception,
+        processes::{Response, StatusCode, StatusInfo},
+    };
 
-    use ogcapi_types::processes::{Response, StatusCode, StatusInfo};
-
-    use crate::{JobHandler, ProcessResult};
+    use crate::{JobHandler, JobOutcome, ProcessResult};
 
     use super::ObjectDriver;
 
@@ -236,7 +252,7 @@ mod tests {
                 &StatusCode::Successful,
                 None,
                 vec![],
-                Some(HashMap::new()),
+                Some(JobOutcome::Failed(Exception::new_from_status(500))),
             )
             .await
             .unwrap();
@@ -247,8 +263,8 @@ mod tests {
         assert!(matches!(
             driver.results(&id).await.unwrap(),
             ProcessResult::Results {
+                results: JobOutcome::Failed(_),
                 response_mode: Response::Raw,
-                ..
             }
         ));
 

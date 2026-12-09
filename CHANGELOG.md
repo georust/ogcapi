@@ -35,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- EDR queries written and read as the standard defines them (`z`, a radius, a cube, `coords`, `Content-Crs`).
+- OGC API - Processes: inputs, `Prefer`, multipart results, the paging of jobs, and dismissed and failed jobs as the standard defines them; the echo process pauses at most 60 seconds.
 - PostgreSQL pages items in the order of their ids.
 - A driver's `Exception` keeps its status, and various other status corrections.
 - `limit=0` answers 400, and the next page's offset saturates.
@@ -62,6 +64,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- BREAKING: Remove `PartialOrd` from `IntervalDatetime`.
+- BREAKING: `FilterLang`'s values are `cql2-text` and `cql2-json`.
+- BREAKING: a Cargo feature of a standard adds its members, and the data decides what is STAC.
+- BREAKING: `JobHandler::finish` keeps a `JobOutcome`, and multipart results are written without `mail-builder`.
 - BREAKING: `Feature.geometry` is an `Option`.
 - BREAKING: `Service::try_new_from_env` and `Service::try_new` replace `new` and `new_with` and return a `Result`; `AppState::new` takes the `Drivers`, which `Drivers::try_new_from_env` and `Drivers::try_new_db` set up.
 - BREAKING: `Collection` and `StatusInfo` have no `Default`; use `Collection::new(id)` and `StatusInfo::new(job_id)` instead.

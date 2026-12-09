@@ -131,16 +131,7 @@ impl Drivers {
 impl AppState {
     pub fn new(drivers: Drivers) -> impl Future<Output = Self> {
         // conformance
-        #[allow(unused_mut)]
-        let mut conformace = Conformance::default();
-        #[cfg(feature = "stac")]
-        conformace.extend(&[
-            "https://api.stacspec.org/v1.0.0-rc.1/core",
-            "https://api.stacspec.org/v1.0.0-rc.1/item-search",
-            "https://api.stacspec.org/v1.0.0-rc.1/collections",
-            "https://api.stacspec.org/v1.0.0-rc.1/ogcapi-features",
-            "https://api.stacspec.org/v1.0.0-rc.1/browseable",
-        ]);
+        let conformace = Conformance::default();
 
         std::future::ready(AppState {
             root: Arc::new(RwLock::new(LandingPage::new("root").description("root"))),

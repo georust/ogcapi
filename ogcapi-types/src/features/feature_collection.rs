@@ -61,10 +61,10 @@ pub struct FeatureCollection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub geometry_dimension: Option<u8>,
     #[cfg(feature = "movingfeatures")]
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "crate::movingfeatures::is_default")]
     pub crs: crate::movingfeatures::crs::Crs,
     #[cfg(feature = "movingfeatures")]
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "crate::movingfeatures::is_default")]
     pub trs: crate::movingfeatures::trs::Trs,
     #[cfg(feature = "movingfeatures")]
     #[serde(default, skip_serializing_if = "Option::is_none")]

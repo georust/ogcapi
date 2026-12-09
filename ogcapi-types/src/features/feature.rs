@@ -10,9 +10,6 @@ use crate::movingfeatures::{
     trs::Trs,
 };
 
-#[cfg(feature = "movingfeatures")]
-use chrono::{DateTime, Utc};
-
 use geojson::{Geometry, GeometryValue, Position};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -62,8 +59,14 @@ pub fn geometry() -> utoipa::openapi::Schema {
 }
 
 /// Abstraction of real world phenomena (ISO 19101-1:2014)
+///
+/// A member of another standard, behind its Cargo feature, is written only
+/// where it is set, so a feature reads and writes alike in every build; what
+/// a build has no field for is kept in `additional_properties`. Made with
+/// [`Feature::default`] or [`Feature::new`], its fields then set.
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[non_exhaustive]
 pub struct Feature {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<FeatureId>,
@@ -120,38 +123,37 @@ pub struct Feature {
     #[serde(default)]
     #[cfg_attr(feature = "utoipa", schema(schema_with = geometry, required = true))]
     pub geometry: Option<Geometry>,
-    /// Bounding Box of the asset represented by this Item, formatted according to RFC 7946, section 5.
-    #[cfg(feature = "stac")]
+    /// The bounding box of the feature (RFC 7946, section 5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bbox: Option<Bbox>,
     #[serde(default)]
     pub links: Vec<Link>,
-    /// The STAC version the Item implements.
+    /// The STAC version the Item implements: a feature that has it is an
+    /// item.
     #[cfg(feature = "stac")]
-    #[serde(default = "crate::stac::stac_version")]
-    pub stac_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stac_version: Option<String>,
     /// A list of extensions the Item implements.
     #[cfg(feature = "stac")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stac_extensions: Vec<String>,
-    /// Dictionary of asset objects that can be downloaded, each with a unique key.
+    /// Dictionary of asset objects that can be downloaded, each with a unique
+    /// key: an item has it, empty where it has none to give.
     #[cfg(feature = "stac")]
-    #[serde(default)]
-    pub assets: HashMap<String, crate::stac::Asset>,
-    #[cfg(feature = "movingfeatures")]
-    #[serde(
-        default,
-        serialize_with = "crate::common::serialize_interval",
-        skip_serializing_if = "Vec::is_empty"
-    )]
-    /// Life span information for the moving feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assets: Option<HashMap<String, crate::stac::Asset>>,
+    /// Life span information for the moving feature, or what another standard
+    /// says of the feature's time under the name.
     /// See [MF-Json 7.2.3 LifeSpan](https://docs.ogc.org/is/19-045r3/19-045r3.html#time)
-    pub time: Vec<[Option<DateTime<Utc>>; 2]>,
     #[cfg(feature = "movingfeatures")]
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "utoipa", schema(value_type = Object))]
+    pub time: Option<crate::movingfeatures::Time>,
+    #[cfg(feature = "movingfeatures")]
+    #[serde(default, skip_serializing_if = "crate::movingfeatures::is_default")]
     pub crs: Crs,
     #[cfg(feature = "movingfeatures")]
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "crate::movingfeatures::is_default")]
     pub trs: Trs,
     #[cfg(feature = "movingfeatures")]
     #[serde(
@@ -167,6 +169,10 @@ pub struct Feature {
         rename = "temporalProperties"
     )]
     pub temporal_properties: Option<TemporalProperties>,
+    /// The members this build has no field for (RFC 7946, section 6.1), kept
+    /// as they are.
+    #[serde(flatten, default, skip_serializing_if = "Map::is_empty")]
+    pub additional_properties: Map<String, Value>,
 }
 
 impl Feature {
@@ -207,17 +213,16 @@ impl Default for Feature {
             #[cfg(feature = "json-fg")]
             place: None,
             geometry: None,
-            #[cfg(feature = "stac")]
             bbox: None,
             links: Vec::new(),
             #[cfg(feature = "stac")]
-            stac_version: crate::stac::stac_version(),
+            stac_version: None,
             #[cfg(feature = "stac")]
             stac_extensions: Vec::new(),
             #[cfg(feature = "stac")]
-            assets: Default::default(),
+            assets: None,
             #[cfg(feature = "movingfeatures")]
-            time: Vec::new(),
+            time: None,
             #[cfg(feature = "movingfeatures")]
             crs: Default::default(),
             #[cfg(feature = "movingfeatures")]
@@ -226,6 +231,7 @@ impl Default for Feature {
             temporal_geometry: None,
             #[cfg(feature = "movingfeatures")]
             temporal_properties: None,
+            additional_properties: Map::new(),
         }
     }
 }

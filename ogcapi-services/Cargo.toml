@@ -11,13 +11,12 @@ keywords.workspace = true
 include = ["/src", "/assets"]
 
 [features]
-default = ["common", "edr", "features", "processes", "tiles", "postgres"]
+default = ["edr", "features", "processes", "tiles", "postgres"]
 
 # drivers
 postgres = ["ogcapi-drivers/postgres"]
 
 # standards
-common = ["ogcapi-types/common", "ogcapi-drivers/common"]
 features = ["ogcapi-types/features", "ogcapi-drivers/features"]
 edr = ["ogcapi-types/edr", "ogcapi-drivers/edr"]
 processes = [
@@ -25,11 +24,11 @@ processes = [
     "ogcapi-drivers/processes",
     "dep:ogcapi-processes",
     "dep:schemars",
-    "dep:mail-builder",
+    "dep:uuid",
 ]
 stac = ["ogcapi-types/stac", "ogcapi-drivers/stac"]
 styles = ["ogcapi-types/styles", "ogcapi-drivers/styles"]
-tiles = ["ogcapi-types/tiles", "ogcapi-drivers/tiles", "dep:dashmap", "dep:reqwest"]
+tiles = ["ogcapi-types/tiles", "ogcapi-drivers/tiles"]
 
 # the server reads its drivers from `DATABASE_URL`
 [[bin]]
@@ -42,16 +41,11 @@ anyhow = { workspace = true }
 axum = "0.8.8"
 axum-extra = { version = "0.12.5", features = ["typed-header"] }
 clap = { version = "4.6", features = ["derive", "env"] }
-dashmap = { version = "6.1", optional = true }
 dotenvy = "0.15.7"
 futures = "0.3.32"
 headers = "0.4.1"
 hyper = "1.9"
-mail-builder = { version = "0.4.4", optional = true }
 openapiv3 = "2.2"
-reqwest = { version = "0.13.2", optional = true, default-features = false, features = [
-    "json",
-] }
 schemars = { version = "1.2", optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["float_roundtrip"] }
@@ -80,17 +74,20 @@ utoipa = { workspace = true, features = [
 ] }
 utoipa-axum = "0.3.0"
 utoipa-swagger-ui = { version = "10.0", features = ["axum"] }
+uuid = { version = "1.23", optional = true, features = ["v4"] }
 
 ogcapi-types = { path = "../ogcapi-types", version = "0.3", default-features = false, features = [
+    "common",
     "utoipa",
 ] }
-ogcapi-drivers = { path = "../ogcapi-drivers", version = "0.3", default-features = false }
+ogcapi-drivers = { path = "../ogcapi-drivers", version = "0.3", default-features = false, features = ["common"] }
 ogcapi-processes = { path = "../ogcapi-processes", version = "0.3", optional = true, default-features = false }
 
 [dev-dependencies]
 async-trait = { workspace = true }
 geojson = { workspace = true }
 insta = { version = "1.48", features = ["json"] }
+reqwest = { version = "0.13.2", default-features = false, features = ["json"] }
 uuid = { version = "1.23", features = ["serde", "v4"] }
 
 data-loader = { path = "../examples/data-loader" }

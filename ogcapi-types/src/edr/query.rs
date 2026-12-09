@@ -33,27 +33,38 @@ pub struct Query {
     /// type will depend on the [`QueryType`] of the API.
     #[serde(alias = "bbox")]
     pub coords: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde_as(as = "Option<DisplayFromStr>")]
     #[cfg_attr(feature = "utoipa", param(value_type = String))]
     pub datetime: Option<Datetime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parameter_name: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "utoipa", param(value_type = String))]
     pub crs: Option<Crs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub f: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde_as(as = "Option<DisplayFromStr>")]
     #[cfg_attr(feature = "utoipa", param(value_type = String))]
     pub z: Option<Z>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub within: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub within_units: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution_x: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution_y: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution_z: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corridor_height: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height_units: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corridor_width: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width_units: Option<String>,
 }
 
@@ -68,8 +79,8 @@ pub enum Z {
     },
     RInterval {
         repetitions: usize,
-        interval: f64,
         start: f64,
+        interval: f64,
     },
 }
 
@@ -100,10 +111,10 @@ impl Display for Z {
             }
             Z::RInterval {
                 repetitions,
-                interval,
                 start,
+                interval,
             } => {
-                f.write_fmt(format_args!("R{repetitions}/{interval}/{start}"))?;
+                f.write_fmt(format_args!("R{repetitions}/{start}/{interval}"))?;
             }
         }
 
@@ -132,7 +143,7 @@ impl FromStr for Z {
                 None
             };
 
-            // start/interval
+            // start
             let part = parts
                 .next()
                 .ok_or(Exception::new_from_status(400).detail("malformed z parameter"))?;
@@ -143,7 +154,7 @@ impl FromStr for Z {
                     .map_err(|e| Exception::new_from_status(400).detail(e))?
             };
 
-            // end/start
+            // end or interval
             let part = parts
                 .next()
                 .ok_or(Exception::new_from_status(400).detail("malformed z parameter"))?;
@@ -157,8 +168,8 @@ impl FromStr for Z {
             match repetitions {
                 Some(repetitions) => Ok(Self::RInterval {
                     repetitions,
-                    interval: first,
-                    start: second,
+                    start: first,
+                    interval: second,
                 }),
                 None => Ok(Self::Interval {
                     start: first,
@@ -211,7 +222,15 @@ mod tests {
 
         // Data at 20 levels at 50 unit intervals starting a level 100
         let z = "R20/100/50";
-        let zz = Z::from_str(z).unwrap().to_string();
-        assert_eq!(z, zz);
+        let zz = Z::from_str(z).unwrap();
+        assert!(matches!(
+            zz,
+            Z::RInterval {
+                repetitions: 20,
+                start: 100.0,
+                interval: 50.0
+            }
+        ));
+        assert_eq!(z, zz.to_string());
     }
 }

@@ -2,7 +2,8 @@
 mod postgres {
     use std::collections::HashMap;
 
-    use ogcapi_drivers::{JobHandler, ProcessResult, postgres::Db};
+    use ogcapi_drivers::{JobHandler, JobOutcome, ProcessResult, postgres::Db};
+    use ogcapi_types::common::Exception;
     use ogcapi_types::processes::{
         ExecuteResult, InlineOrRefData, InputValueNoObject, Output, Response, StatusCode,
         StatusInfo,
@@ -54,7 +55,7 @@ mod postgres {
             &StatusCode::Successful,
             Some("it is ready".to_string()),
             vec![],
-            Some(HashMap::from([(
+            Some(JobOutcome::Process(HashMap::from([(
                 "key1".to_string(),
                 ExecuteResult {
                     output: Output {
@@ -65,7 +66,7 @@ mod postgres {
                         "foobar".into(),
                     )),
                 },
-            )])),
+            )]))),
         )
         .await
         .unwrap();
@@ -116,14 +117,23 @@ mod postgres {
 
         let _ = db.register(&job, Response::Document).await.unwrap();
 
-        db.finish(&job.job_id, &StatusCode::Failed, None, vec![], None)
-            .await
-            .unwrap();
+        db.finish(
+            &job.job_id,
+            &StatusCode::Failed,
+            None,
+            vec![],
+            Some(JobOutcome::Failed(Exception::new_from_status(500))),
+        )
+        .await
+        .unwrap();
 
-        // a job that failed keeps no results
+        // a job that failed keeps its exception as its results
         assert!(matches!(
             db.results(&job.job_id).await.unwrap(),
-            ProcessResult::NotReady
+            ProcessResult::Results {
+                results: JobOutcome::Failed(exception),
+                response_mode: Response::Document,
+            } if exception.status == Some(500)
         ));
     }
 }

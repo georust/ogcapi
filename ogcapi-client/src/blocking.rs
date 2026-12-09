@@ -21,7 +21,10 @@ use ogcapi_types::{
     features::FeatureCollection,
 };
 
-use crate::{Error, client::url_below};
+use crate::{
+    Error,
+    client::{is_rel, url_below},
+};
 
 /// Blocking client to access OGC APIs and/or SpatioTemporal Asset Catalogs (STAC).
 ///
@@ -94,7 +97,7 @@ impl BlockingClient {
             });
         }
 
-        if let Some(link) = catalog.links.iter().find(|l| l.rel == CONFORMANCE) {
+        if let Some(link) = catalog.links.iter().find(|l| is_rel(l, CONFORMANCE)) {
             return self.fetch::<Conformance>(&link.href);
         }
 
@@ -115,7 +118,7 @@ impl BlockingClient {
 
     /// Returns an iterator over the collections.
     pub fn collections(&self) -> Result<Collections, Error> {
-        if let Some(link) = self.root()?.links.iter().find(|l| l.rel == DATA) {
+        if let Some(link) = self.root()?.links.iter().find(|l| is_rel(l, DATA)) {
             self.fetch::<ogcapi_types::common::Collections>(&link.href)
                 .map(|c| Collections {
                     client: self.to_owned(),
@@ -403,7 +406,7 @@ impl Pagination<Collection> for Collections {
             return Ok(Some(value));
         }
 
-        if let Some(link) = self.links.iter().find(|l| l.rel == NEXT) {
+        if let Some(link) = self.links.iter().find(|l| is_rel(l, NEXT)) {
             match self
                 .client
                 .fetch::<ogcapi_types::common::Collections>(&link.href)
@@ -435,7 +438,7 @@ impl Pagination<Feature> for Items {
             return Ok(Some(value));
         }
 
-        if let Some(link) = self.links.iter().find(|l| l.rel == NEXT) {
+        if let Some(link) = self.links.iter().find(|l| is_rel(l, NEXT)) {
             match self.client.fetch::<FeatureCollection>(&link.href) {
                 Ok(i) => {
                     self.items = i.features.into_iter();
@@ -537,7 +540,10 @@ mod tests {
     fn version() {
         let endpoint = "https://data.geo.admin.ch/api/stac/v0.9/";
         let client = BlockingClient::new(endpoint).unwrap();
-        assert_eq!("0.9.0", client.root().unwrap().stac_version);
+        assert_eq!(
+            Some("0.9.0"),
+            client.root().unwrap().stac_version.as_deref()
+        );
     }
 
     #[test]

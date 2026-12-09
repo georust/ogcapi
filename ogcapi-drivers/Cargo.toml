@@ -25,13 +25,13 @@ object = [
     "dep:uuid",
 ]
 s3 = ["object", "object_store/aws"]
-postgres = ["dep:sqlx", "dep:rink-core", "dep:url"]
+postgres = ["common", "dep:sqlx", "dep:rink-core", "dep:url"]
 
 # standards
 common = ["ogcapi-types/common"]
 edr = ["common", "ogcapi-types/edr"]
 features = ["common", "ogcapi-types/features"]
-processes = ["common", "ogcapi-types/processes"]
+processes = ["common", "ogcapi-types/processes", "dep:serde"]
 stac = ["features", "ogcapi-types/stac"]
 styles = ["ogcapi-types/styles"]
 tiles = ["common", "ogcapi-types/tiles"]

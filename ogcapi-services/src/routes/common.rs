@@ -2,8 +2,6 @@ use axum::{Json, extract::State, http::HeaderValue};
 use hyper::{HeaderMap, header::CONTENT_TYPE};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-#[cfg(feature = "stac")]
-use ogcapi_types::common::link_rel::SEARCH;
 #[cfg(feature = "tiles")]
 use ogcapi_types::common::link_rel::{TILESETS_VECTOR, TILING_SCHEMES};
 use ogcapi_types::common::{
@@ -65,10 +63,6 @@ pub async fn root(
         Link::new("conformance", CONFORMANCE)
             .title("Conformance classes implemented by this API")
             .mediatype(JSON),
-        #[cfg(feature = "stac")]
-        Link::new("search", SEARCH)
-            .title("URI for the STAC API - Item Search endpoint")
-            .mediatype(JSON),
         #[cfg(feature = "tiles")]
         Link::new("tileMatrixSets", TILING_SCHEMES)
             .title("List of tileMatrixSets implemented by this API in JSON")
@@ -80,8 +74,11 @@ pub async fn root(
     ]);
     root.links.resolve_relative_links();
 
+    // the root catalog of a STAC API lists what the service conforms to
     #[cfg(feature = "stac")]
-    let root = root.conforms_to(&read_lock(&state.conformance).conforms_to[..]);
+    if root.stac_version.is_some() {
+        root = root.conforms_to(&read_lock(&state.conformance).conforms_to[..]);
+    }
 
     Ok(Json(root))
 }

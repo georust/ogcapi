@@ -1,3 +1,11 @@
+/// The columns of a feature's members beside its id, geometry and properties.
+#[cfg(any(feature = "features", feature = "edr"))]
+macro_rules! members {
+    () => {
+        "items.collection, items.links"
+    };
+}
+
 #[cfg(feature = "common")]
 mod collection;
 #[cfg(feature = "edr")]
@@ -13,7 +21,7 @@ mod style;
 #[cfg(feature = "tiles")]
 mod tile;
 
-#[cfg(any(feature = "features", feature = "edr"))]
+#[cfg(any(feature = "features", feature = "edr", feature = "tiles"))]
 use anyhow::Context;
 use sqlx::{
     Postgres,
@@ -23,9 +31,45 @@ use sqlx::{
 use url::Url;
 
 #[cfg(any(feature = "features", feature = "edr"))]
+use ogcapi_types::common::Bbox;
+#[cfg(any(feature = "features", feature = "edr", feature = "tiles"))]
 use ogcapi_types::common::Collection;
 #[cfg(feature = "features")]
-use ogcapi_types::common::{Bbox, Datetime, IntervalDatetime};
+use ogcapi_types::common::{Datetime, IntervalDatetime};
+
+/// The columns of a feature's members.
+#[cfg(all(any(feature = "features", feature = "edr"), not(feature = "stac")))]
+const MEMBER_COLUMNS: &str = members!();
+
+/// The columns of a feature's members: with STAC, those of an item too,
+/// where its collection is a STAC collection: its assets, and its box where
+/// it has a geometry and none stored.
+#[cfg(all(any(feature = "features", feature = "edr"), feature = "stac"))]
+const MEMBER_COLUMNS: &str = concat!(
+    members!(),
+    ", meta.collection -> 'stac_version' AS stac_version, \
+    COALESCE(meta.collection -> 'stac_extensions', '[]'::jsonb) AS stac_extensions, \
+    CASE WHEN meta.collection -> 'stac_version' IS NOT NULL \
+        THEN items.assets END AS assets, \
+    COALESCE(items.bbox, CASE WHEN items.geom IS NOT NULL \
+        AND meta.collection -> 'stac_version' IS NOT NULL THEN array_to_json(ARRAY[ \
+        st_xmin(st_transform(items.geom, 4326)::box2d), \
+        st_ymin(st_transform(items.geom, 4326)::box2d), \
+        st_xmax(st_transform(items.geom, 4326)::box2d), \
+        st_ymax(st_transform(items.geom, 4326)::box2d) \
+    ])::jsonb END) AS bbox"
+);
+
+/// The columns of a feature of `items`, joined to its collection `meta`, as
+/// `row_to_json` makes a feature of them: its geometry in the system `$1`,
+/// its properties those of the expression `properties`.
+#[cfg(any(feature = "features", feature = "edr"))]
+fn feature_columns(properties: &str) -> String {
+    format!(
+        "items.id, ST_AsGeoJSON(ST_Transform(items.geom, $1))::jsonb AS geometry, \
+        ({properties}) AS properties, {MEMBER_COLUMNS}"
+    )
+}
 
 #[derive(Debug, Clone)]
 pub struct Db {
@@ -54,7 +98,7 @@ fn items_table(collection_id: &str) -> Option<String> {
 /// The envelopes of a box's horizontal extent in `srid`: two for longitudes
 /// across the antimeridian (its west east of its east) where `srid` is
 /// geographic (4326, 4979).
-#[cfg(feature = "features")]
+#[cfg(any(feature = "features", feature = "edr"))]
 fn envelopes(bbox: &Bbox, srid: i32) -> Vec<String> {
     let [west, south, east, north] = match *bbox {
         Bbox::Bbox2D(bbox) => bbox,
@@ -70,39 +114,41 @@ fn envelopes(bbox: &Bbox, srid: i32) -> Vec<String> {
 }
 
 /// The condition that a feature's `datetime`, or its `start_datetime` to
-/// `end_datetime`, meets `datetime`, an open end unbounded; a feature
-/// without a time meets any.
+/// `end_datetime`, meets `datetime`, both included, an open end of either
+/// unbounded; a feature without a time meets any.
 #[cfg(feature = "features")]
 fn datetime_condition(datetime: &Datetime) -> String {
-    let instant = |datetime: &dyn std::fmt::Display| format!("CAST('{datetime}' AS timestamptz)");
+    // an instant as chrono writes it, `2026-10-30 12:00:00.5 UTC`
+    let instant = |at: &dyn std::fmt::Display| format!("CAST('{at}' AS timestamptz)");
     let (from, to) = match datetime {
-        Datetime::Datetime(_) => (instant(datetime), instant(datetime)),
+        Datetime::Datetime(at) => (instant(at), instant(at)),
         Datetime::Interval { from, to } => {
             let end = |end: &IntervalDatetime, open: &str| match end {
-                IntervalDatetime::Datetime(_) => instant(end),
+                IntervalDatetime::Datetime(at) => instant(at),
                 IntervalDatetime::Open => format!("'{open}'::timestamptz"),
             };
             (end(from, "-infinity"), end(to, "infinity"))
         }
     };
+    // the instant of a property, null where it holds none
+    let property = |name: &str| {
+        format!(
+            "(CASE WHEN pg_input_is_valid(properties->>'{name}', 'timestamptz') \
+            THEN (properties->>'{name}')::timestamptz END)"
+        )
+    };
+    let (at, start, end) = (
+        property("datetime"),
+        property("start_datetime"),
+        property("end_datetime"),
+    );
     format!(
         r"
         (
             CASE
-                WHEN (properties->'datetime') IS NOT NULL THEN (
-                    CAST(properties->>'datetime' AS timestamptz)
-                    BETWEEN {from} AND {to}
-                )
-                WHEN (
-                    (properties->'datetime') IS NULL
-                    AND (properties->'start_datetime') IS NOT NULL
-                    AND (properties->'end_datetime') IS NOT NULL
-                ) THEN (
-                    ({from}, {to}) OVERLAPS (
-                        CAST(properties->>'start_datetime' AS timestamptz),
-                        CAST(properties->>'end_datetime' AS timestamptz)
-                    )
-                )
+                WHEN {at} IS NOT NULL THEN {at} BETWEEN {from} AND {to}
+                WHEN {start} IS NOT NULL OR {end} IS NOT NULL THEN
+                    coalesce({start} <= {to}, TRUE) AND coalesce({end} >= {from}, TRUE)
                 ELSE TRUE
             END
         )
@@ -113,7 +159,7 @@ fn datetime_condition(datetime: &Datetime) -> String {
 impl Db {
     /// The SRID of a collection's geometries: its `storageCrs`'s, else its
     /// column's.
-    #[cfg(any(feature = "features", feature = "edr"))]
+    #[cfg(any(feature = "features", feature = "edr", feature = "tiles"))]
     async fn storage_srid(&self, collection: &Collection) -> anyhow::Result<i32> {
         match &collection.storage_crs {
             Some(crs) => crs.as_srid().context("cannot determine SRID"),

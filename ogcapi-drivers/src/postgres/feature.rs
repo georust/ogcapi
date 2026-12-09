@@ -1,4 +1,5 @@
-use anyhow::Context;
+use sqlx::types::Json;
+
 use ogcapi_types::{
     common::{Bbox, Crs, Exception},
     features::{Feature, FeatureCollection, Query},
@@ -6,33 +7,7 @@ use ogcapi_types::{
 
 use crate::{CollectionTransactions, FeatureTransactions, not_found};
 
-use super::{Db, datetime_condition, envelopes, items_table};
-
-/// The columns of a feature, in the system of `$1`.
-macro_rules! rows {
-    () => {
-        "items.id, items.collection, properties, \
-        ST_AsGeoJSON(ST_Transform(geom, $1))::jsonb AS geometry, links"
-    };
-}
-
-#[cfg(not(feature = "stac"))]
-const ROWS: &str = rows!();
-
-/// With `stac`, those of an item too: its box, where it has a geometry.
-#[cfg(feature = "stac")]
-const ROWS: &str = concat!(
-    rows!(),
-    ", meta.collection ->> 'stac_version' AS stac_version, \
-    COALESCE(meta.collection -> 'stac_extensions', '[]'::jsonb) AS stac_extensions, \
-    assets, \
-    COALESCE(bbox, CASE WHEN geom IS NOT NULL THEN array_to_json(ARRAY[ \
-        st_xmin(st_transform(geom, 4326)::box2d), \
-        st_ymin(st_transform(geom, 4326)::box2d), \
-        st_xmax(st_transform(geom, 4326)::box2d), \
-        st_ymax(st_transform(geom, 4326)::box2d) \
-    ])::jsonb END) AS bbox"
-);
+use super::{Db, datetime_condition, envelopes, feature_columns, items_table};
 
 /// A feature's geometry from its `GeoJSON` in `$1`, CRS84 (Part 4,
 /// /req/features/default-crs), in the system of the collection `$2`.
@@ -42,10 +17,9 @@ const GEOMETRY: &str = "ST_Transform(ST_SetSRID(ST_GeomFromGeoJSON(NULLIF($1 -> 
 #[async_trait::async_trait]
 impl FeatureTransactions for Db {
     async fn create_feature(&self, feature: &Feature) -> anyhow::Result<String> {
-        let collection_id = feature
-            .collection
-            .as_ref()
-            .context("feature.collection is required")?;
+        let collection_id = feature.collection.as_ref().ok_or_else(|| {
+            Exception::new_from_status(400).detail("feature.collection is required")
+        })?;
         let table = items_table(collection_id).ok_or_else(not_found)?;
 
         let id: (String,) = sqlx::query_as(&format!(
@@ -87,18 +61,19 @@ impl FeatureTransactions for Db {
             return Ok(None);
         };
 
-        let feature: Option<sqlx::types::Json<Feature>> = sqlx::query_scalar(&format!(
+        let feature: Option<Json<Feature>> = sqlx::query_scalar(&format!(
             r"
             SELECT row_to_json(t)
             FROM (
-                SELECT {ROWS}
+                SELECT {}
                 FROM {table} items JOIN meta.collections meta
                     ON items.collection = meta.id
                 WHERE items.id = $2
             ) t
-            "
+            ",
+            feature_columns("items.properties")
         ))
-        .bind(crs.as_srid())
+        .bind(srid(crs)?)
         .bind(id)
         .fetch_optional(&self.pool)
         .await?;
@@ -107,10 +82,14 @@ impl FeatureTransactions for Db {
     }
 
     async fn update_feature(&self, feature: &Feature) -> anyhow::Result<()> {
-        let collection_id = feature
-            .collection
-            .as_ref()
-            .context("feature.collection is required")?;
+        if feature.id.is_none() {
+            return Err(Exception::new_from_status(400)
+                .detail("feature.id is required")
+                .into());
+        }
+        let collection_id = feature.collection.as_ref().ok_or_else(|| {
+            Exception::new_from_status(400).detail("feature.collection is required")
+        })?;
         let table = items_table(collection_id).ok_or_else(not_found)?;
 
         let updated = sqlx::query(&format!(
@@ -120,7 +99,8 @@ impl FeatureTransactions for Db {
                 properties = $1 -> 'properties',
                 geom = {GEOMETRY},
                 links = $1 -> 'links',
-                assets = COALESCE($1 -> 'assets', '{{}}'::jsonb)
+                assets = COALESCE($1 -> 'assets', '{{}}'::jsonb),
+                bbox = $1 -> 'bbox'
             WHERE id = $1 ->> 'id'
             "
         ))
@@ -168,7 +148,7 @@ impl FeatureTransactions for Db {
                 Bbox::Bbox2D(_) => Crs::default2d(),
                 Bbox::Bbox3D(_) => Crs::default3d(),
             });
-            let srid = bbox_crs.as_srid().context("cannot determine SRID")?;
+            let srid = srid(&bbox_crs)?;
 
             let collection = self
                 .read_collection(collection_id)
@@ -176,38 +156,14 @@ impl FeatureTransactions for Db {
                 .ok_or_else(not_found)?;
             let storage_srid = self.storage_srid(&collection).await?;
 
-            let intersection = match bbox {
-                Bbox::Bbox2D(_) => {
-                    let intersects: Vec<String> = envelopes(bbox, srid)
-                        .iter()
-                        .map(|envelope| {
-                            format!("ST_Intersects(geom, ST_Transform({envelope}, {storage_srid}))")
-                        })
-                        .collect();
-                    format!("(geom IS NULL OR {})", intersects.join(" OR "))
-                }
-                Bbox::Bbox3D(bbox) => format!(
-                    // FIXME: ensure proper height/box transformation handling
-                    r"(geom IS NULL OR ST_3DIntersects(geom, ST_Envelope(ST_Transform(ST_SetSRID(ST_MakeLine(ARRAY[
-                        ST_MakePoint({x1}, {y1}, {z1}), 
-                        ST_MakePoint({x2}, {y1}, {z1}),
-                        ST_MakePoint({x1}, {y2}, {z1}), 
-                        ST_MakePoint({x2}, {y2}, {z1}),
-                        ST_MakePoint({x1}, {y1}, {z2}), 
-                        ST_MakePoint({x2}, {y1}, {z2}),
-                        ST_MakePoint({x1}, {y2}, {z2}), 
-                        ST_MakePoint({x2}, {y2}, {z2})
-                    ]), {srid}), {storage_srid}))))",
-                    x1 = bbox[0],
-                    y1 = bbox[1],
-                    z1 = bbox[2],
-                    x2 = bbox[3],
-                    y2 = bbox[4],
-                    z2 = bbox[5],
-                ),
-            };
-
-            where_conditions.push(intersection);
+            // a 3D box by its horizontal extent
+            let intersects: Vec<String> = envelopes(bbox, srid)
+                .iter()
+                .map(|envelope| {
+                    format!("ST_Intersects(geom, ST_Transform({envelope}, {storage_srid}))")
+                })
+                .collect();
+            where_conditions.push(format!("(geom IS NULL OR {})", intersects.join(" OR ")));
         }
 
         // datetime
@@ -236,18 +192,15 @@ impl FeatureTransactions for Db {
         }
         let number_matched: (i64,) = count.fetch_one(&self.pool).await?;
 
-        // srid
-        let srid = query
-            .crs
-            .as_ref()
-            .map_or_else(|| Crs::default2d().as_srid(), Crs::as_srid);
+        // crs
+        let crs = query.crs.clone().unwrap_or_else(Crs::default2d);
 
         // fetch
         let sql = format!(
             r"
             SELECT array_to_json(array_agg(row_to_json(t)))
             FROM (
-                SELECT {ROWS}
+                SELECT {}
                 FROM {table} items JOIN meta.collections meta
                     ON items.collection = meta.id
                 WHERE {}
@@ -256,17 +209,18 @@ impl FeatureTransactions for Db {
                 OFFSET {}
             ) t
             ",
+            feature_columns("items.properties"),
             conditions(2),
             query
                 .limit
                 .map_or_else(|| String::from("NULL"), |l| l.to_string()),
             query.offset.unwrap_or(0)
         );
-        let mut fetch = sqlx::query_scalar(&sql).bind(srid);
+        let mut fetch = sqlx::query_scalar(&sql).bind(srid(&crs)?);
         for (k, v) in &kv {
             fetch = fetch.bind(k.as_str()).bind(v.as_str());
         }
-        let features: Option<sqlx::types::Json<Vec<Feature>>> = fetch.fetch_one(&self.pool).await?;
+        let features: Option<Json<Vec<Feature>>> = fetch.fetch_one(&self.pool).await?;
 
         let features = features.map_or_default(|f| f.0);
         let mut fc = FeatureCollection::new(features);
@@ -274,6 +228,15 @@ impl FeatureTransactions for Db {
 
         Ok(fc)
     }
+}
+
+/// The SRID of `crs`; a system without one is refused (400).
+fn srid(crs: &Crs) -> anyhow::Result<i32> {
+    crs.as_srid().ok_or_else(|| {
+        Exception::new_from_status(400)
+            .detail(format!("{crs} has no SRID here"))
+            .into()
+    })
 }
 
 /// A write's error, a refusal (409) of a feature whose id another has.

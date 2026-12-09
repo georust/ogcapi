@@ -1,4 +1,3 @@
-use anyhow::Context;
 use sqlx::types::Json;
 
 use ogcapi_types::common::{Collection, Collections, Crs, Exception, Query};
@@ -33,6 +32,21 @@ CASE
 END
 ";
 
+/// A creation's error, a conflict where a collection of the id exists: its
+/// table (`duplicate_table`) or its description (a unique violation).
+fn existing(error: sqlx::Error, id: &str) -> anyhow::Error {
+    let exists = error.as_database_error().is_some_and(|error| {
+        error.is_unique_violation() || error.code().as_deref() == Some("42P07")
+    });
+    if exists {
+        Exception::new_from_status(409)
+            .detail(format!("a collection `{id}` exists"))
+            .into()
+    } else {
+        error.into()
+    }
+}
+
 #[async_trait::async_trait]
 impl CollectionTransactions for Db {
     async fn create_collection(&self, collection: &Collection) -> anyhow::Result<String> {
@@ -40,7 +54,10 @@ impl CollectionTransactions for Db {
             .storage_crs
             .as_ref()
             .map_or_else(|| Crs::default2d().as_srid(), Crs::as_srid)
-            .context("cannot determine SRID")?;
+            .ok_or_else(|| {
+                Exception::new_from_status(400)
+                    .detail("the collection's storage system has no SRID")
+            })?;
 
         let table = items_table(&collection.id).ok_or_else(|| {
             Exception::new_from_status(400).detail(
@@ -66,7 +83,8 @@ impl CollectionTransactions for Db {
             collection.id
         ))
         .execute(&mut *tx)
-        .await?;
+        .await
+        .map_err(|error| existing(error, &collection.id))?;
 
         for index in ["btree (collection)", "gin (properties)", "gist (geom)"] {
             sqlx::query(&format!("CREATE INDEX ON {table} USING {index}"))
@@ -78,7 +96,8 @@ impl CollectionTransactions for Db {
             .bind(&collection.id)
             .bind(Json(collection))
             .execute(&mut *tx)
-            .await?;
+            .await
+            .map_err(|error| existing(error, &collection.id))?;
 
         tx.commit().await?;
 
@@ -141,11 +160,10 @@ impl CollectionTransactions for Db {
     }
 
     async fn list_collections(&self, _query: &Query) -> anyhow::Result<Collections> {
-        let where_clause =
-            cfg!(feature = "stac").then_some(r"WHERE collection ->> 'type' = 'Collection'");
+        // every collection: a STAC catalog kept among them is none
         let collections: Option<Json<Vec<Collection>>> = sqlx::query_scalar(&format!(
-            "SELECT array_to_json(array_agg({COLLECTION})) FROM meta.collections {}",
-            where_clause.unwrap_or_default()
+            "SELECT array_to_json(array_agg({COLLECTION})) FROM meta.collections \
+            WHERE collection ->> 'type' IS DISTINCT FROM 'Catalog'"
         ))
         .fetch_one(&self.pool)
         .await?;

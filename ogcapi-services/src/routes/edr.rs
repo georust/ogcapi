@@ -95,7 +95,7 @@ async fn query(
     let mut headers = HeaderMap::new();
     headers.insert(
         "Content-Crs",
-        crs.to_string()
+        format!("<{crs}>")
             .parse()
             .context("cannot parse content CRS")?,
     );

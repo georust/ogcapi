@@ -87,7 +87,7 @@ where
             .iter()
             .map(|item| {
                 item.as_ref()
-                    .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Secs, true))
+                    .map(|dt| dt.to_rfc3339_opts(SecondsFormat::AutoSi, true))
             })
             .collect();
 

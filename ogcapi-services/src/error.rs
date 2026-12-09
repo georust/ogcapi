@@ -11,6 +11,7 @@ use ogcapi_types::common::{Exception, media_type::PROBLEM_JSON};
 ///
 /// Can be returned in a `Result` from an API handler function.
 #[derive(thiserror::Error, Debug)]
+#[non_exhaustive]
 pub enum Error {
     /// Return `404 Not Found`
     #[error("not found")]
@@ -79,28 +80,20 @@ impl IntoResponse for Error {
     }
 }
 
+/// An internal error is logged with its cause and answered with its kind
+/// only, so that no text of a store, a path or a query reaches the client.
 impl From<Error> for Exception {
     fn from(value: Error) -> Self {
-        let (status, message) = match value {
-            Error::NotFound => (value.status_code(), value.to_string()),
-            Error::Anyhow(ref e) => {
-                tracing::error!("Generic error: {:?}", e);
-                (value.status_code(), e.to_string())
-            }
-            Error::Url(ref e) => {
-                tracing::error!("Url error: {:?}", e);
-                (value.status_code(), e.to_string())
-            }
-            Error::Qs(ref e) => {
-                tracing::error!("Query string error: {:?}", e);
-                (value.status_code(), e.to_string())
-            }
+        match value {
+            Error::Anyhow(ref e) => tracing::error!("Generic error: {:?}", e),
+            Error::Url(ref e) => tracing::error!("Url error: {:?}", e),
+            Error::Qs(ref e) => tracing::error!("Query string error: {:?}", e),
             Error::ApiException(exception) => {
                 tracing::debug!("OGCAPI exception: {exception}");
                 return *exception;
             }
-        };
-
-        Exception::new_from_status(status.as_u16()).detail(message)
+            Error::NotFound => {}
+        }
+        Exception::new_from_status(value.status_code().as_u16()).detail(value.to_string())
     }
 }

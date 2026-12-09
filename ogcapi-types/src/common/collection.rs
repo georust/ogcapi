@@ -9,12 +9,14 @@ use super::{Crs, Extent, Link};
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct Collection {
     pub id: String,
-    /// Must be set to `Collection` to be a valid Collection.
+    /// `Collection` for a STAC collection; `Catalog` for a catalog kept among
+    /// the collections, which is none.
     #[cfg(feature = "stac")]
-    #[serde(default = "collection")]
-    pub r#type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r#type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -68,10 +70,15 @@ pub struct Collection {
         skip_serializing_if = "std::collections::HashMap::is_empty"
     )]
     pub parameter_names: std::collections::HashMap<String, crate::edr::ParameterNames>,
-    /// The STAC version the Collection implements.
+    /// The STAC version the Collection implements: a collection that has it
+    /// is a STAC collection.
     #[cfg(feature = "stac")]
-    #[serde(default = "crate::stac::stac_version", rename = "stac_version")]
-    pub stac_version: String,
+    #[serde(
+        default,
+        rename = "stac_version",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub stac_version: Option<String>,
     // /// A list of extension identifiers the Collection implements.
     #[cfg(feature = "stac")]
     #[serde(
@@ -83,7 +90,8 @@ pub struct Collection {
     /// Collection's license(s), either a SPDX License identifier, `various` if
     /// multiple licenses apply or `proprietary` for all other cases.
     #[cfg(feature = "stac")]
-    pub license: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
     /// A list of providers, which may include all organizations capturing or processing the data or the hosting provider.
     #[cfg(feature = "stac")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -112,9 +120,17 @@ fn feature() -> String {
     "feature".to_string()
 }
 
-#[cfg(feature = "stac")]
-fn collection() -> String {
-    "Collection".to_string()
+impl Collection {
+    /// Makes the collection a STAC collection, where it isn't one: its type,
+    /// the STAC version it implements, and a license, `proprietary`, which
+    /// says no more than that it has one.
+    #[cfg(feature = "stac")]
+    pub fn stac(&mut self) {
+        self.r#type.get_or_insert_with(|| "Collection".to_owned());
+        self.stac_version
+            .get_or_insert_with(crate::stac::stac_version);
+        self.license.get_or_insert_with(|| "proprietary".to_owned());
+    }
 }
 
 impl Collection {
@@ -123,7 +139,7 @@ impl Collection {
     pub fn new(id: impl Into<String>) -> Self {
         Self {
             #[cfg(feature = "stac")]
-            r#type: collection(),
+            r#type: None,
             id: id.into(),
             title: Default::default(),
             description: Default::default(),
@@ -143,11 +159,11 @@ impl Collection {
             #[cfg(feature = "edr")]
             parameter_names: Default::default(),
             #[cfg(feature = "stac")]
-            stac_version: crate::stac::stac_version(),
+            stac_version: None,
             #[cfg(feature = "stac")]
             stac_extensions: Default::default(),
             #[cfg(feature = "stac")]
-            license: "various".to_string(),
+            license: None,
             #[cfg(feature = "stac")]
             providers: Default::default(),
             #[cfg(feature = "stac")]

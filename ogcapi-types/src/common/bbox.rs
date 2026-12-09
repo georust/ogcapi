@@ -163,6 +163,9 @@ impl str::FromStr for Bbox {
             .map(|d| d.trim().trim_matches(['[', ']']).parse::<f64>())
             .collect::<Result<Vec<f64>, std::num::ParseFloatError>>()
             .map_err(|_| "Unable to convert bbox coordinates to float")?;
+        if !numbers.iter().all(|number| number.is_finite()) {
+            return Err("Expected finite numbers");
+        }
 
         let n = numbers.len();
 
@@ -192,6 +195,9 @@ impl TryFrom<&[f64]> for Bbox {
     type Error = &'static str;
 
     fn try_from(value: &[f64]) -> Result<Self, Self::Error> {
+        if !value.iter().all(|number| number.is_finite()) {
+            return Err("Bbox can only hold finite numbers!");
+        }
         match value.len() {
             4 => Ok(Bbox::Bbox2D([value[0], value[1], value[2], value[3]])),
             6 => Ok(Bbox::Bbox3D([
@@ -265,6 +271,10 @@ mod tests {
     fn from_str() {
         let s = "160.6,-55.95, -170, -25.89";
         let _bbox: Bbox = Bbox::from_str(s).unwrap();
+        for s in ["NaN,0,1,1", "0,0,inf,1", "-infinity,0,1,1"] {
+            assert!(Bbox::from_str(s).is_err(), "{s}");
+        }
+        assert!(Bbox::try_from([0.0, f64::NAN, 1.0, 1.0].as_slice()).is_err());
     }
 
     #[test]

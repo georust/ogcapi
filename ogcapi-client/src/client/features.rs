@@ -12,7 +12,10 @@ use ogcapi_types::{
     features::{Feature, FeatureCollection},
 };
 
-use crate::{Client, Error, client::BoxFuture};
+use crate::{
+    Client, Error,
+    client::{BoxFuture, is_rel},
+};
 
 impl Client {
     /// Create a new item.
@@ -69,7 +72,9 @@ impl Client {
     ) -> Result<ItemsStream, Error> {
         let base = self.url(&["collections", id, "items"])?;
         let qs = serde_qs::to_string(query)?;
-        let url = if qs.is_empty() {
+        // serde_qs writes a query of no parameters as `=`, the empty pair of its
+        // flattened parameters
+        let url = if qs.is_empty() || qs == "=" {
             base.to_string()
         } else {
             format!("{base}?{qs}")
@@ -134,7 +139,7 @@ impl Stream for ItemsStream {
                 return Poll::Ready(Some(Ok(value)));
             }
 
-            if let Some(link) = this.links.iter().find(|l| l.rel == NEXT) {
+            if let Some(link) = this.links.iter().find(|l| is_rel(l, NEXT)) {
                 let href = link.href.clone();
                 let client = this.client.clone();
                 this.pending = Some(Box::pin(async move {

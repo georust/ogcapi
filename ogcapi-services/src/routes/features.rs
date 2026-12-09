@@ -16,13 +16,13 @@ use ogcapi_types::{
         link_rel::{COLLECTION, NEXT, PREV, ROOT, SELF},
         media_type::{GEO_JSON, JSON},
     },
-    features::{Feature, FeatureCollection, FeatureId, Query},
+    features::{Feature, FeatureCollection, FeatureId, ItemQuery, Query},
 };
 
 use crate::{
     AppState, Error, Result,
     extractors::{Qs, RemoteUrl},
-    util::write_lock,
+    util::{CONTENT_CRS, neighbours, url_plus_segments, url_replace_segments, write_lock},
 };
 
 const CONFORMANCE: [&str; 4] = [
@@ -44,6 +44,10 @@ const CONFORMANCE: [&str; 4] = [
             headers(
                 ("Location", description = "URI of the newly added resource.")
             )
+        ),
+        (
+            status = 404, description = "The collection does not exist.",
+            body = Exception, example = json!(Exception::new_from_status(404))
         ),
         (
             status = 409, description = "Already exists.", 
@@ -71,7 +75,7 @@ async fn create(
 
     let id = state.drivers.features.create_feature(&feature).await?;
 
-    let location = url.join(&format!("items/{id}"))?;
+    let location = url_plus_segments(url, &[&id])?;
 
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -89,14 +93,16 @@ async fn create(
 #[utoipa::path(get, path = "/collections/{collectionId}/items/{featureId}", tag = "Data", 
     params(
         ("collectionId" = String, Path, description = "local identifier of a collection"),
-        ("featureId" = String, Path, description = "local identifier of a feature")
+        ("featureId" = String, Path, description = "local identifier of a feature"),
+        ItemQuery
     ),
     responses(
         (
             status = 200,
             description = "fetch the feature with id `featureId` in the feature \
             collection with id `collectionId`", 
-            body = Feature),
+            body = Feature
+        ),
         (
             status = 404, description = "The requested resource does not exist \
             on the server. For example, a path parameter had an incorrect value.", 
@@ -112,7 +118,7 @@ async fn read(
     State(state): State<AppState>,
     RemoteUrl(url): RemoteUrl,
     Path((collection_id, id)): Path<(String, String)>,
-    Qs(query): Qs<Query>,
+    Qs(query): Qs<ItemQuery>,
 ) -> Result<(HeaderMap, Json<Feature>)> {
     let collection = state
         .drivers
@@ -138,17 +144,12 @@ async fn read(
     feature.links.insert_or_update(&[
         Link::new(&url, SELF).mediatype(GEO_JSON),
         Link::new(url.join("../../..")?, ROOT).mediatype(JSON),
-        Link::new(url.join(&format!("../../{collection_id}"))?, COLLECTION).mediatype(JSON),
+        Link::new(url_replace_segments(url.clone(), 2, &[])?, COLLECTION).mediatype(JSON),
     ]);
     feature.links.resolve_relative_links();
 
     let mut headers = HeaderMap::new();
-    headers.insert(
-        "Content-Crs",
-        format!("<{crs}>")
-            .parse()
-            .context("Unable to parse `Content-Crs` header value")?,
-    );
+    headers.insert(CONTENT_CRS, content_crs(&crs)?);
     headers.insert(CONTENT_TYPE, HeaderValue::from_static(GEO_JSON));
 
     Ok((headers, Json(feature)))
@@ -357,61 +358,39 @@ async fn items(
     fc.links.insert_or_update(&[
         Link::new(&url, SELF).mediatype(GEO_JSON),
         Link::new(url.join("../..")?, ROOT).mediatype(JSON),
-        Link::new(url.join(".")?, COLLECTION).mediatype(JSON),
+        Link::new(url_replace_segments(url.clone(), 1, &[])?, COLLECTION).mediatype(JSON),
     ]);
 
     // pagination
     if let Some(limit) = query.limit
         && let Some(offset) = query.offset
     {
-        if offset != 0 && offset >= limit {
-            query.offset = Some(offset - limit);
-            url.set_query(serde_qs::to_string(&query).ok().as_deref());
-            let previous = Link::new(&url, PREV).mediatype(GEO_JSON);
-            fc.links.insert_or_update(&[previous]);
-        }
-
-        let mut next = false;
-        if let Some(number_matched) = fc.number_matched
-            && number_matched > offset.saturating_add(limit) as u64
-        {
-            next = true;
-        }
-        if let Some(number_returned) = fc.number_returned
-            && number_returned == limit as u64
-        {
-            next = true;
-        }
-        if next {
-            query.offset = Some(offset.saturating_add(limit));
-            url.set_query(serde_qs::to_string(&query).ok().as_deref());
-            let next = Link::new(&url, NEXT).mediatype(GEO_JSON);
-            fc.links.insert_or_update(&[next]);
+        let (previous, next) = neighbours(offset, limit, fc.features.len(), fc.number_matched);
+        for (offset, rel) in [(previous, PREV), (next, NEXT)] {
+            if let Some(offset) = offset {
+                query.offset = Some(offset);
+                url.set_query(Some(&page_query(&query)?));
+                fc.links
+                    .insert_or_update(&[Link::new(&url, rel).mediatype(GEO_JSON)]);
+            }
         }
     }
 
     for feature in &mut fc.features {
+        let id = feature
+            .id
+            .as_ref()
+            .context("Feature should have id")?
+            .to_string();
         feature.links.insert_or_update(&[
-            Link::new(
-                url.join(&format!(
-                    "items/{}",
-                    feature.id.as_ref().context("Feature should have id")?
-                ))?,
-                SELF,
-            )
-            .mediatype(GEO_JSON),
+            Link::new(url_plus_segments(url.clone(), &[&id])?, SELF).mediatype(GEO_JSON),
             Link::new(url.join("../..")?, ROOT).mediatype(JSON),
-            Link::new(url.join(&format!("../{collection_id}"))?, COLLECTION).mediatype(JSON),
+            Link::new(url_replace_segments(url.clone(), 1, &[])?, COLLECTION).mediatype(JSON),
         ]);
     }
 
     let mut headers = HeaderMap::new();
-    headers.insert(
-        "Content-Crs",
-        format!("<{crs}>")
-            .parse()
-            .context("cannot parse content CRS")?,
-    );
+    headers.insert(CONTENT_CRS, content_crs(crs)?);
     headers.insert(CONTENT_TYPE, HeaderValue::from_static(GEO_JSON));
 
     Ok((headers, Json(fc)))
@@ -450,6 +429,20 @@ async fn items(
 //     Ok(Json(queryables))
 // }
 
+/// The query of a link to another page: it selects what this one does.
+fn page_query(query: &Query) -> Result<String> {
+    Ok(serde_qs::to_string(query).context("a query as the query of a link")?)
+}
+
+/// The `Content-Crs` header of a response in `crs` (Part 2,
+/// /req/crs/ogc-crs-header).
+fn content_crs(crs: &Crs) -> Result<HeaderValue> {
+    Ok(format!("<{crs}>")
+        .parse()
+        .context("a CRS as a header value")?)
+}
+
+/// A refusal of a system the collection doesn't offer (Part 2).
 fn is_supported_crs(collection: &Collection, crs: &Crs) -> Result<()> {
     if collection.crs.contains(crs) {
         Ok(())

@@ -1,15 +1,14 @@
-use anyhow::Context;
 use sqlx::types::Json;
 
 use ogcapi_types::{
-    common::{Crs, Exception},
+    common::{Bbox, Crs, Exception},
     edr::{Query, QueryType},
     features::{Feature, FeatureCollection},
 };
 
 use crate::{CollectionTransactions, EdrQuerier, not_found};
 
-use super::{Db, items_table};
+use super::{Db, envelopes, feature_columns, items_table};
 
 #[allow(clippy::too_many_lines, reason = "Complex query logic")]
 #[async_trait::async_trait]
@@ -32,28 +31,23 @@ impl EdrQuerier for Db {
             .coords
             .split('(')
             .next()
-            .context("cannot determine geometry type")?
+            .unwrap_or_default()
             .to_uppercase();
         geometry_type.retain(|c| !c.is_whitespace());
         let has_zm = geometry_type.ends_with('Z') || geometry_type.ends_with('M');
 
-        let srid: i32 = query
-            .crs
-            .as_ref()
-            .map_or_else(
-                || {
-                    if has_zm
-                        || (matches!(query_type, QueryType::Cube)
-                            && query.coords.split(',').count() == 6)
-                    {
-                        Crs::default3d().as_srid()
-                    } else {
-                        Crs::default2d().as_srid()
-                    }
-                },
-                Crs::as_srid,
-            )
-            .context("cannot determine SRID")?;
+        let crs = query.crs.clone().unwrap_or_else(|| {
+            if has_zm
+                || (matches!(query_type, QueryType::Cube) && query.coords.split(',').count() == 6)
+            {
+                Crs::default3d()
+            } else {
+                Crs::default2d()
+            }
+        });
+        let srid = crs.as_srid().ok_or_else(|| {
+            Exception::new_from_status(400).detail(format!("{crs} has no SRID here"))
+        })?;
 
         // `$1` is the response's SRID, `$2` the coordinates as WKT where a
         // query has them, then the parameters' names
@@ -88,11 +82,25 @@ impl EdrQuerier for Db {
                 {
                     return Err(refused().into());
                 }
-                let mut ctx =
-                    rink_core::simple_context().map_err(|error| anyhow::anyhow!("{error}"))?;
+                // the units' database, read once per thread
+                thread_local! {
+                    static RINK: std::cell::RefCell<Option<rink_core::Context>> =
+                        const { std::cell::RefCell::new(None) };
+                }
                 // "1609.344 meter (length)", or "approx. 0.333 meter (length)"
-                let distance = rink_core::one_line(&mut ctx, &format!("{number} {units} -> m"))
-                    .ok()
+                let answer = RINK.with_borrow_mut(|rink| {
+                    let ctx = match rink {
+                        Some(ctx) => ctx,
+                        None => rink.insert(
+                            rink_core::simple_context()
+                                .map_err(|error| anyhow::anyhow!("{error}"))?,
+                        ),
+                    };
+                    Ok::<_, anyhow::Error>(
+                        rink_core::one_line(ctx, &format!("{number} {units} -> m")).ok(),
+                    )
+                })?;
+                let distance = answer
                     .and_then(|answer| {
                         answer
                             .split_whitespace()
@@ -101,8 +109,11 @@ impl EdrQuerier for Db {
                     .ok_or_else(refused)?;
 
                 if has_zm {
-                    // in the storage system's units, as PostGIS measures in 3D
-                    format!("ST_3DDWithin(geom, {coords}, {distance})")
+                    // in metres, in the geocentric system, as PostGIS measures
+                    // in 3D in a system's own units
+                    format!(
+                        "ST_3DDWithin(ST_Transform(geom, 4978), ST_Transform({coords}, 4978), {distance})"
+                    )
                 } else {
                     format!(
                         "ST_DWithin(ST_Transform(geom, 4326)::geography, \
@@ -118,10 +129,18 @@ impl EdrQuerier for Db {
                     .collect::<Option<Vec<f64>>>()
                     .unwrap_or_default();
                 match bbox[..] {
-                    [xmin, ymin, xmax, ymax] => format!(
-                        "ST_Intersects(geom, ST_Transform(\
-                        ST_MakeEnvelope({xmin}, {ymin}, {xmax}, {ymax}, {srid}), {storage_srid}))"
-                    ),
+                    [xmin, ymin, xmax, ymax] => {
+                        let intersects: Vec<String> = envelopes(
+                            &Bbox::Bbox2D([xmin, ymin, xmax, ymax]),
+                            srid,
+                        )
+                        .iter()
+                        .map(|envelope| {
+                            format!("ST_Intersects(geom, ST_Transform({envelope}, {storage_srid}))")
+                        })
+                        .collect();
+                        format!("({})", intersects.join(" OR "))
+                    }
                     [xmin, ymin, zmin, xmax, ymax, zmax] => format!(
                         "ST_3DIntersects(geom, ST_Transform(ST_SetSRID(ST_3DMakeBox(\
                         ST_MakePoint({xmin}, {ymin}, {zmin}), ST_MakePoint({xmax}, {ymax}, {zmax})), \
@@ -142,28 +161,23 @@ impl EdrQuerier for Db {
             .as_deref()
             .map_or_default(|names| names.split(',').collect());
         let properties = if names.is_empty() {
-            "properties".to_string()
+            "items.properties".to_string()
         } else {
             let first = 2 + usize::from(wkt);
-            let selected = (first..first + names.len())
+            (first..first + names.len())
                 .map(|i| format!("jsonb_build_object(${i}, properties -> ${i})"))
                 .collect::<Vec<String>>()
-                .join(" || ");
-            format!("{selected} AS properties")
+                .join(" || ")
         };
 
         let sql = format!(
             r"
-            SELECT
-                id,
-                {properties},
-                ST_AsGeoJSON(ST_Transform(geom, $1))::jsonb as geometry,
-                links,
-                collection,
-                assets
-            FROM {table}
+            SELECT {}
+            FROM {table} items JOIN meta.collections meta
+                ON items.collection = meta.id
             WHERE {spatial_predicate}
-            "
+            ",
+            feature_columns(&properties)
         );
 
         let count_sql = format!("SELECT count(*) FROM ( {sql} ) t");
@@ -174,7 +188,11 @@ impl EdrQuerier for Db {
         for name in &names {
             count = count.bind(*name);
         }
-        let number_matched: i64 = count.fetch_one(&self.pool).await?;
+        let number_matched: i64 = match count.fetch_one(&self.pool).await {
+            Ok(number) => number,
+            Err(error) if wkt => return Err(self.unread(&query.coords, error).await),
+            Err(error) => return Err(error.into()),
+        };
 
         let sql = format!("SELECT array_to_json(array_agg(row_to_json(t))) FROM ( {sql} ) t");
         let mut fetch = sqlx::query_scalar(&sql).bind(srid);
@@ -191,5 +209,28 @@ impl EdrQuerier for Db {
         fc.number_matched = Some(number_matched.cast_unsigned());
 
         Ok((fc, Crs::from_srid(srid)))
+    }
+}
+
+impl Db {
+    /// The failure `error` of a query by `coords`: a refusal where they are
+    /// no well-known text, which `PostGIS` alone decides, asked once more of
+    /// them alone; else the failure.
+    async fn unread(&self, coords: &str, error: sqlx::Error) -> anyhow::Error {
+        let no_text = matches!(error, sqlx::Error::Database(_))
+            && matches!(
+                sqlx::query("SELECT ST_GeomFromText($1)")
+                    .bind(coords)
+                    .execute(&self.pool)
+                    .await,
+                Err(sqlx::Error::Database(_))
+            );
+        if no_text {
+            Exception::new_from_status(400)
+                .detail("`coords` is no well-known text")
+                .into()
+        } else {
+            error.into()
+        }
     }
 }

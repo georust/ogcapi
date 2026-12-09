@@ -1,4 +1,4 @@
-use crate::Error;
+use crate::{Error, util::PREFERENCE_APPLIED};
 use axum::{
     Json,
     body::Body,
@@ -7,17 +7,12 @@ use axum::{
     response::{IntoResponse, IntoResponseParts, Response, ResponseParts},
 };
 use hyper::header::{self, InvalidHeaderValue, LINK, LOCATION};
-use mail_builder::headers::HeaderType;
-use mail_builder::headers::content_type::ContentType;
-use mail_builder::headers::text::Text;
-use mail_builder::mime::{BodyPart, MimePart};
 use ogcapi_processes::DynProcessor;
 use ogcapi_processes::Processor;
 use ogcapi_types::{
     common::{Exception, Link},
     processes::{ExecuteResult, ExecuteResults, InlineOrRefData, StatusInfo},
 };
-use std::borrow::Cow;
 use std::convert::Infallible;
 use std::fmt::Write;
 use std::sync::Arc;
@@ -68,16 +63,16 @@ impl IntoResponseParts for PreferredResponseHeader {
     type Error = Infallible;
 
     fn into_response_parts(self, mut res: ResponseParts) -> Result<ResponseParts, Self::Error> {
-        const PREFERENCE_KEY: &str = "Preference-Applied";
-
         match self {
             PreferredResponseHeader::RespondSync => {
                 res.headers_mut()
-                    .insert(PREFERENCE_KEY, HeaderValue::from_static("respond-sync"));
+                    .insert(PREFERENCE_APPLIED, HeaderValue::from_static("respond-sync"));
             }
             PreferredResponseHeader::RespondAsync => {
-                res.headers_mut()
-                    .insert(PREFERENCE_KEY, HeaderValue::from_static("respond-async"));
+                res.headers_mut().insert(
+                    PREFERENCE_APPLIED,
+                    HeaderValue::from_static("respond-async"),
+                );
             }
             PreferredResponseHeader::None => { /* nothing to do */ }
         }
@@ -262,9 +257,14 @@ impl MultipartResponse {
     }
 }
 
+/// The results as one `multipart/related` body (RFC 2046, RFC 2387), its
+/// boundary in the content type, each part named by its `Content-ID`
+/// (RFC 2392).
 impl IntoResponse for MultipartResponse {
     fn into_response(self) -> Response {
-        let mut mime_parts = Vec::<MimePart>::with_capacity(self.parts.len());
+        let boundary = self
+            .boundary
+            .unwrap_or_else(|| format!("ogcapi-{}", uuid::Uuid::new_v4().simple()));
 
         let parts = self.parts;
         #[cfg(test)]
@@ -272,32 +272,28 @@ impl IntoResponse for MultipartResponse {
             .into_iter()
             .collect::<std::collections::BTreeMap<_, _>>();
 
-        for (name, result) in parts {
-            let mut mime_part = to_mime_part(result.data);
-            mime_part = mime_part.header("Content-ID", Text::new(name));
-            mime_parts.push(mime_part);
-        }
-
-        let mut content_type = ContentType::new("multipart/related");
-        if let Some(boundary) = self.boundary {
-            content_type = content_type.attribute("boundary", boundary);
-        }
-        let multipart_mime_part = MimePart::new(content_type, mime_parts);
-
         let mut body = Vec::new();
-        let write_result = multipart_mime_part.write_part(&mut body);
-
-        if let Err(e) = write_result {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to write multipart MIME response: {e}"),
-            )
-                .into_response();
+        for (name, result) in parts {
+            body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+            let (headers, data) = to_part(result.data);
+            for (name, value) in &headers {
+                body.extend_from_slice(name.as_str().as_bytes());
+                body.extend_from_slice(b": ");
+                body.extend_from_slice(value.as_bytes());
+                body.extend_from_slice(b"\r\n");
+            }
+            body.extend_from_slice(format!("Content-ID: <{name}>\r\n\r\n").as_bytes());
+            body.extend_from_slice(&data);
+            body.extend_from_slice(b"\r\n");
         }
+        body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
 
         (
             StatusCode::OK,
-            [(header::CONTENT_TYPE, "multipart/related")],
+            [(
+                header::CONTENT_TYPE,
+                format!("multipart/related; boundary=\"{boundary}\""),
+            )],
             Body::from(body),
         )
             .into_response()
@@ -309,31 +305,21 @@ struct BinaryData {
     content_type: String,
 }
 
-fn to_mime_part(data: InlineOrRefData) -> MimePart<'static> {
-    fn extract_header(
-        (name, value): (&axum::http::HeaderName, &axum::http::HeaderValue),
-    ) -> (Cow<'static, str>, HeaderType<'static>) {
-        let name = name.as_str().to_string();
-        let value = value.to_str().unwrap_or_default().to_string();
-        (Cow::Owned(name), HeaderType::Text(Text::new(value)))
-    }
-
+/// The headers and the content of a part of a multipart body: a link as its
+/// `Link` header with no content, a value as its content of its type.
+fn to_part(data: InlineOrRefData) -> (axum::http::HeaderMap, Vec<u8>) {
     match data {
         InlineOrRefData::Link(link) => {
             let link_response = (LinkHeader(link), ()).into_response();
-
-            MimePart {
-                headers: link_response
-                    .headers()
-                    .into_iter()
-                    .map(extract_header)
-                    .collect(),
-                contents: BodyPart::from(&[] as &[u8]),
-            }
+            (link_response.headers().clone(), Vec::new())
         }
         data => {
             let body = to_binary(data);
-            MimePart::new(body.content_type, body.data)
+            let mut headers = axum::http::HeaderMap::new();
+            if let Ok(content_type) = HeaderValue::from_str(&body.content_type) {
+                headers.insert(header::CONTENT_TYPE, content_type);
+            }
+            (headers, body.data)
         }
     }
 }
@@ -433,7 +419,7 @@ where
             Err(rejection) => {
                 // let response_body = rejection.body_text();
                 Err(Exception::new("InvalidParameterValue")
-                    .status(404)
+                    .status(400)
                     .title("InvalidParameterValue")
                     .detail(format!(
                         "The following parameters are not recognized: {rejection}",
@@ -531,14 +517,9 @@ mod tests {
         let response = multipart_response.into_response();
 
         assert_eq!(response.status(), StatusCode::OK);
-        assert!(
-            response
-                .headers()
-                .get(header::CONTENT_TYPE)
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .starts_with("multipart/related")
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "multipart/related; boundary=\"boundary-boundary-boundary\""
         );
 
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
@@ -549,16 +530,13 @@ mod tests {
         assert_eq!(
             body_str,
             concat!(
-                "Content-Type: multipart/related; boundary=\"boundary-boundary-boundary\"\r\n\r\n\r\n",
                 "--boundary-boundary-boundary\r\n",
-                "Content-Type: text/plain; charset=utf-8\r\n",
-                "Content-ID: output1\r\n",
-                "Content-Transfer-Encoding: 7bit\r\n\r\n",
+                "content-type: text/plain; charset=utf-8\r\n",
+                "Content-ID: <output1>\r\n\r\n",
                 "Hello\r\n",
                 "--boundary-boundary-boundary\r\n",
-                "Content-Type: text/plain; charset=utf-8\r\n",
-                "Content-ID: output2\r\n",
-                "Content-Transfer-Encoding: 7bit\r\n\r\n",
+                "content-type: text/plain; charset=utf-8\r\n",
+                "Content-ID: <output2>\r\n\r\n",
                 "42\r\n",
                 "--boundary-boundary-boundary--\r\n"
             )

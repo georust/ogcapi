@@ -8,7 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use hyper::HeaderMap;
-use ogcapi_drivers::ProcessResult;
+use ogcapi_drivers::{JobOutcome, ProcessResult};
 use ogcapi_processes::ProcessExecution;
 use tracing::error;
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -30,7 +30,7 @@ use crate::{
     AppState, Drivers, Error, Result,
     extractors::RemoteUrl,
     processes::{ProcessExecuteResponse, ProcessResultsResponse, ValidParams},
-    util::{read_lock, url_plus_segments, url_replace_segments, write_lock},
+    util::{neighbours, prefers, read_lock, url_plus_segments, url_replace_segments, write_lock},
 };
 
 const CONFORMANCE: [&str; 5] = [
@@ -68,6 +68,11 @@ async fn processes(
     RemoteUrl(mut url): RemoteUrl,
     Query(mut query): Query<LimitOffsetPagination>,
 ) -> Result<Json<ProcessList>> {
+    if query.limit == Some(0) {
+        return Err(Exception::new_from_status(400)
+            .detail("limit is at least 1")
+            .into());
+    }
     let offset = query.offset.unwrap_or(0);
     let limit;
     let selected_processors = {
@@ -99,20 +104,13 @@ async fn processes(
     let mut links = vec![Link::new(url.clone(), SELF).mediatype(JSON)];
 
     if query.limit.is_some() {
-        if offset != 0 && offset >= limit {
-            query.offset = Some(offset - limit);
-            let query_string = serde_qs::to_string(&query)?;
-            url.set_query(Some(&query_string));
-            let previous = Link::new(&url, PREV).mediatype(JSON);
-            links.push(previous);
-        }
-
-        if summaries.len() == limit {
-            query.offset = Some(offset + limit);
-            let query_string = serde_qs::to_string(&query)?;
-            url.set_query(Some(&query_string));
-            let next = Link::new(&url, NEXT).mediatype(JSON);
-            links.push(next);
+        let (previous, next) = neighbours(offset, limit, summaries.len(), None);
+        for (offset, rel) in [(previous, PREV), (next, NEXT)] {
+            if let Some(offset) = offset {
+                query.offset = Some(offset);
+                url.set_query(Some(&serde_qs::to_string(&query)?));
+                links.push(Link::new(&url, rel).mediatype(JSON));
+            }
         }
     }
 
@@ -331,7 +329,12 @@ async fn execute_as_job(
         return None;
     }
 
-    let result = processor.await;
+    // a failure as the exception it is answered with, which the job's
+    // results answer (/req/core/job-results-failed) and whose detail is the
+    // job's message: a refusal's own, never a failure's cause
+    let result = processor
+        .await
+        .map_err(|error| Exception::from(Error::from(error)));
 
     match &result {
         Ok(_result) => {
@@ -339,17 +342,19 @@ async fn execute_as_job(
             status_info.message = None;
             status_info.progress = Some(100);
         }
-        Err(e) => {
+        Err(exception) => {
             status_info.status = JobStatusCode::Failed;
-            status_info.message = e.to_string().into();
+            status_info.message.clone_from(&exception.detail);
         }
     }
 
-    let (status_result, report_back_result) = match result {
-        Ok(result) if report_back => (Some(result.clone()), Some(Ok(result))),
-        Ok(result) => (Some(result), None),
-        Err(error) if report_back => (None, Some(Err(error.into()))),
-        Err(_error) => (None, None),
+    let (outcome, report_back_result) = match result {
+        Ok(result) if report_back => (JobOutcome::Process(result.clone()), Some(Ok(result))),
+        Ok(result) => (JobOutcome::Process(result), None),
+        Err(exception) => {
+            let report_back_result = report_back.then(|| Err(exception.clone().into()));
+            (JobOutcome::Failed(exception), report_back_result)
+        }
     };
 
     if let Err(error) = jobs
@@ -358,7 +363,7 @@ async fn execute_as_job(
             &status_info.status,
             status_info.message.clone(),
             status_info.links.clone(),
-            status_result,
+            Some(outcome),
         )
         .await
     {
@@ -375,17 +380,12 @@ async fn execute_as_job(
     report_back_result
 }
 
-/// Determine whether the client prefers synchronous execution
-/// by inspecting the "Prefer" header.
+/// Whether the client prefers synchronous or asynchronous execution, by its
+/// `Prefer` headers.
 fn client_execute_preference(headers: &HeaderMap) -> ClientExecutionModePreference {
-    let prefer = headers
-        .get("Prefer")
-        .and_then(|s| s.to_str().ok())
-        .unwrap_or_default();
-
-    if prefer.contains("respond-sync") {
+    if prefers(headers, "respond-sync") {
         ClientExecutionModePreference::Sync
-    } else if prefer.contains("respond-async") {
+    } else if prefers(headers, "respond-async") {
         ClientExecutionModePreference::Async
     } else {
         ClientExecutionModePreference::None
@@ -489,12 +489,17 @@ fn negotiate_execution_mode(
 )]
 async fn jobs(
     State(state): State<AppState>,
-    RemoteUrl(url): RemoteUrl,
-    Query(query): Query<LimitOffsetPagination>,
+    RemoteUrl(mut url): RemoteUrl,
+    Query(mut query): Query<LimitOffsetPagination>,
 ) -> Result<Json<JobList>> {
     const DEFAULT_LIMIT: usize = 10;
     const MAX_LIMIT: usize = 100;
 
+    if query.limit == Some(0) {
+        return Err(Exception::new_from_status(400)
+            .detail("limit is at least 1")
+            .into());
+    }
     let offset = query.offset.unwrap_or_default();
     let limit = query.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT);
 
@@ -502,11 +507,14 @@ async fn jobs(
 
     let mut links = vec![Link::new(url.clone(), SELF).mediatype(JSON)];
 
-    if jobs.len() >= limit {
-        let mut next_url = url.clone();
-        let next_offset = offset + limit;
-        next_url.set_query(Some(&format!("limit={limit}&offset={next_offset}")));
-        links.push(Link::new(&next_url, NEXT).mediatype(JSON));
+    let (previous, next) = neighbours(offset, limit, jobs.len(), None);
+    query.limit = Some(limit);
+    for (offset, rel) in [(previous, PREV), (next, NEXT)] {
+        if let Some(offset) = offset {
+            query.offset = Some(offset);
+            url.set_query(Some(&serde_qs::to_string(&query)?));
+            links.push(Link::new(&url, rel).mediatype(JSON));
+        }
     }
 
     Ok(Json(JobList { jobs, links }))
@@ -599,7 +607,8 @@ async fn delete(
 
 /// Retrieve the result(s) of a job
 ///
-/// Lists available results of a job. In case of a failure, lists exceptions instead.
+/// Lists available results of a job. In case of a failure, the exception
+/// instead.
 ///
 /// For more information, see [Section 7.13](https://docs.ogc.org/is/18-062r2/18-062r2.html#sc_retrieve_job_results).
 ///
@@ -649,12 +658,16 @@ async fn results(
             .into())
         }
         ProcessResult::Results {
-            results,
+            results: JobOutcome::Process(results),
             response_mode,
         } => Ok(ProcessResultsResponse {
             results,
             response_mode,
         }),
+        ProcessResult::Results {
+            results: JobOutcome::Failed(exception),
+            ..
+        } => Err(exception.into()),
     }
 }
 
@@ -686,6 +699,7 @@ mod tests {
         clippy::panic,
         clippy::too_many_lines,
         clippy::unimplemented,
+        clippy::unwrap_used,
         reason = "ok in tests"
     )]
 
@@ -740,7 +754,7 @@ mod tests {
                 _status: &ogcapi_types::processes::StatusCode,
                 _message: Option<String>,
                 _links: Vec<Link>,
-                _results: Option<ogcapi_types::processes::ExecuteResults>,
+                _outcome: Option<JobOutcome>,
             ) -> anyhow::Result<()> {
                 unimplemented!()
             }
@@ -870,7 +884,7 @@ mod tests {
                 _status: &JobStatusCode,
                 _message: Option<String>,
                 _links: Vec<Link>,
-                _results: Option<ogcapi_types::processes::ExecuteResults>,
+                _outcome: Option<JobOutcome>,
             ) -> anyhow::Result<()> {
                 self.finish_tx.send(job_id.to_string()).await.unwrap();
                 Ok(())
@@ -882,7 +896,7 @@ mod tests {
 
             async fn results(&self, _id: &str) -> anyhow::Result<ProcessResult> {
                 Ok(ProcessResult::Results {
-                    results: Default::default(),
+                    results: JobOutcome::Process(Default::default()),
                     response_mode: ogcapi_types::processes::Response::Document,
                 })
             }
@@ -985,7 +999,7 @@ mod tests {
                 _status: &JobStatusCode,
                 _message: Option<String>,
                 _links: Vec<Link>,
-                _results: Option<ogcapi_types::processes::ExecuteResults>,
+                _outcome: Option<JobOutcome>,
             ) -> anyhow::Result<()> {
                 self.finish_tx.send(job_id.to_string()).await.unwrap();
                 Ok(())
@@ -997,7 +1011,7 @@ mod tests {
 
             async fn results(&self, _id: &str) -> anyhow::Result<ProcessResult> {
                 Ok(ProcessResult::Results {
-                    results: Default::default(),
+                    results: JobOutcome::Process(Default::default()),
                     response_mode: ogcapi_types::processes::Response::Document,
                 })
             }
@@ -1089,7 +1103,7 @@ mod tests {
                 _status: &JobStatusCode,
                 _message: Option<String>,
                 _links: Vec<Link>,
-                _results: Option<ogcapi_types::processes::ExecuteResults>,
+                _outcome: Option<JobOutcome>,
             ) -> anyhow::Result<()> {
                 Ok(())
             }
@@ -1102,7 +1116,7 @@ mod tests {
 
             async fn results(&self, _id: &str) -> anyhow::Result<ProcessResult> {
                 Ok(ProcessResult::Results {
-                    results: Default::default(),
+                    results: JobOutcome::Process(Default::default()),
                     response_mode: ogcapi_types::processes::Response::Document,
                 })
             }

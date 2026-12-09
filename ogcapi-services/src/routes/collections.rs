@@ -159,8 +159,9 @@ async fn read(
         collection.links.insert_or_update(&[tiles_link]);
     }
 
+    // a catalog kept among the collections has no items
     #[cfg(feature = "stac")]
-    if collection.r#type == "Collection" {
+    if collection.r#type.as_deref() != Some("Catalog") {
         let items_url = url_plus_segments(url.clone(), &["items"])?;
         let items_link = Link::new(items_url, ITEMS).mediatype(GEO_JSON);
         collection.links.insert_or_update(&[items_link]);
@@ -314,7 +315,15 @@ async fn collections(
         Link::new(url.join(".")?, ROOT).mediatype(JSON),
     ];
 
-    collections.crs = vec![Crs::default2d(), Crs::from_epsg(3857)];
+    // the systems of the collections listed, each once (Part 2,
+    // /req/crs/crs-global-list)
+    let mut crs: Vec<Crs> = Vec::new();
+    for system in collections.collections.iter().flat_map(|c| &c.crs) {
+        if !crs.contains(system) {
+            crs.push(system.clone());
+        }
+    }
+    collections.crs = crs;
 
     Ok(Json(collections))
 }

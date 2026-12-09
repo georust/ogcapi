@@ -14,22 +14,24 @@ use super::Link;
 /// * the Collections (path `/collections`, link relation `data`).
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[non_exhaustive]
 pub struct LandingPage {
-    /// Set to `Catalog` if this Catalog only implements the Catalog spec.
+    /// `Catalog`, where the landing page is the root catalog of a STAC API.
     #[cfg(feature = "stac")]
-    #[serde(default = "crate::stac::catalog")]
-    pub r#type: String,
-    /// The STAC version the Catalog implements.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r#type: Option<String>,
+    /// The STAC version the Catalog implements, where it is one.
     #[cfg(feature = "stac")]
-    #[serde(default = "crate::stac::stac_version")]
-    pub stac_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stac_version: Option<String>,
     /// A list of extension identifiers the Catalog implements.
     #[cfg(feature = "stac")]
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stac_extensions: Vec<String>,
     /// Identifier for the Catalog.
     #[cfg(feature = "stac")]
-    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// The title of the API.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -63,13 +65,13 @@ impl Default for LandingPage {
     fn default() -> Self {
         Self {
             #[cfg(feature = "stac")]
-            r#type: crate::stac::catalog(),
+            r#type: None,
             #[cfg(feature = "stac")]
-            stac_version: crate::stac::stac_version(),
+            stac_version: None,
             #[cfg(feature = "stac")]
             stac_extensions: Default::default(),
             #[cfg(feature = "stac")]
-            id: Default::default(),
+            id: None,
             title: Default::default(),
             description: Default::default(),
             attribution: Default::default(),
@@ -89,18 +91,26 @@ impl Default for LandingPage {
 
 impl LandingPage {
     pub fn new(name: impl ToString) -> Self {
-        let landing_page = LandingPage::default();
-        #[cfg(feature = "stac")]
-        let landing_page = landing_page.id(name.to_string());
-        landing_page.title(name)
+        LandingPage::default().title(name)
     }
 
     #[cfg(feature = "stac")]
     #[must_use]
     #[allow(clippy::needless_pass_by_value, reason = "Ok in builder")]
     pub fn id(mut self, id: impl ToString) -> Self {
-        self.id = id.to_string();
+        self.id = Some(id.to_string());
         self
+    }
+
+    /// Makes the landing page the root catalog of a STAC API: its type, the
+    /// STAC version it implements, and an id, its title's where it has none.
+    #[cfg(feature = "stac")]
+    pub fn catalog(&mut self) {
+        self.r#type = Some(crate::stac::catalog());
+        self.stac_version = Some(crate::stac::stac_version());
+        if self.id.is_none() {
+            self.id.clone_from(&self.title);
+        }
     }
 
     #[must_use]

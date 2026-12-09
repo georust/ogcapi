@@ -16,8 +16,9 @@ impl StacSearch for Db {
         // WITH
         let mut collection_ids: Vec<String> = sqlx::query_scalar(
             r"
-            SELECT id FROM meta.collections 
-            WHERE collection ->> 'type' = 'Collection'
+            SELECT id FROM meta.collections
+            WHERE collection ->> 'type' IS DISTINCT FROM 'Catalog'
+            AND collection -> 'stac_version' IS NOT NULL
             ",
         )
         .fetch_all(&mut *tx)
@@ -113,6 +114,7 @@ impl StacSearch for Db {
                     bbox
                 FROM items
                 WHERE {conditions}
+                ORDER BY collection, id
                 LIMIT {}
                 OFFSET {}
             ) t

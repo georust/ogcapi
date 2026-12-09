@@ -326,6 +326,7 @@ pub struct TileMatrixLimits {
 #[derive(Serialize, Deserialize)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum DataType {
     Map,
     Vector,
